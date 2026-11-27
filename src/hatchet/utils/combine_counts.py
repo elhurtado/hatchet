@@ -11,6 +11,7 @@ import numpy as np
 import pandas as pd
 from scipy.stats import binom, norm
 from scipy.special import softmax
+from numpy.typing import NDArray
 
 import hatchet.data
 from hatchet.utils.ArgParsing import parse_combine_counts_args
@@ -295,6 +296,7 @@ def load_centromere_table(chromosomes, ref_version, use_chr):
 
 
 class ReaderOfSNPs:
+    __slots__ = "all_names", "baf_file", "curr_chromosome", "phasefile"
 
     def __init__(self, baf_file: str, curr_chromosome: str, all_names: list[str|LiteralString], phasefile:str|None=None):
         self.all_names = all_names[1:]
@@ -302,10 +304,98 @@ class ReaderOfSNPs:
         self.curr_chromosome = curr_chromosome
         self.phasefile = phasefile
 
-    def build_phase_table(self,):
+    def read_those_SNPs(self) -> tuple[NDArray, NDArray, pd.DataFrame]:
+
+        snpsv = self.load_baf_file_snps()
+
+        if self.phasefile is not None:
+            snpsv = self._keep_only_phased_SNPs(snpsv)
+
+        snp_counts, snpsv = self._filter_SNPs_if_not_present_in_all_samples(snpsv)
+
+        self._validate_snp_counts(snp_counts, snpsv)
+
+        return snp_counts.index.to_numpy(), snp_counts.to_numpy(), snpsv
+
+    # noinspection PyMethodMayBeStatic
+    def _filter_SNPs_if_not_present_in_all_samples(self, snpsv) -> tuple[pd.DataFrame, pd.DataFrame]:
+        snp_counts = snpsv.pivot(index="POS", columns="SAMPLE", values="TOTAL")
+        missing_pos = snp_counts.isna().any(axis=1)
+        snp_counts = snp_counts.dropna(axis=0)
+        snpsv = snpsv.loc[~snpsv["POS"].isin(missing_pos[missing_pos].index)]
+        return snp_counts, snpsv
+
+    def _keep_only_phased_SNPs(self, snpsv) -> pd.DataFrame:
+        phases = self._build_phase_table()
+        snpsv = pd.merge(snpsv, phases, on=["CHR", "POS"], how="left")
+        return snpsv
+
+    def _validate_snp_counts(self, snp_counts, snpsv):
+        # Pivot table for dataframe should match counts array and have no missing entries
+        check_pivot = snpsv.pivot(index="POS", columns="SAMPLE", values="TOTAL")
+        assert np.array_equal(check_pivot, snp_counts), "SNP file reading failed"
+        assert not np.any(check_pivot.isna()), "SNP file reading failed"
+        assert np.array_equal(
+            self.all_names, list(snp_counts.columns)
+        ), f"{self.all_names} vs. {list(snp_counts.columns)}" # make sure that sample order is the same
+
+    def load_baf_file_snps(self) -> pd.DataFrame:
+
+        all_names = self.all_names
+
+        # Read in HATCHet BAF table
+        all_snps = pd.read_table(
+            self.baf_file,
+            names=["CHR", "POS", "SAMPLE", "ALT", "REF"],
+            dtype={
+                "CHR": "category",
+                "POS": np.uint32,
+                "SAMPLE": "category",
+                "ALT": np.uint32,
+                "REF": np.uint32,
+            },
+        )
+
+        # all_snps = downcast_integer_cols(all_snps)
+
+        snps = all_snps.loc[all_snps["CHR"] == self.curr_chromosome]
+
+        self._validate_baf_snps(all_names, all_snps, snps)
+
+        snps["SAMPLE"] = snps["SAMPLE"].cat.reorder_categories(all_names, ordered=True)
+        snps = snps.sort_values(by=["POS", "SAMPLE"], ignore_index=True)
+        snps["TOTAL"] = snps["ALT"] + snps["REF"]
+
+        return snps
+
+    def _validate_baf_snps(self, all_names, all_snps, snps):
+        if len(snps) == 0:
+            raise ValueError(
+                sp.error(
+                    f"Chromosome {self.curr_chromosome} not found in SNPs file (chromosomes in file: {all_snps.CHR.unique()})"
+                )
+            )
+
+        n_samples = len(all_names)
+        if n_samples != len(snps.SAMPLE.unique()):
+            raise ValueError(
+                sp.error(
+                    f"Expected {n_samples} samples, found {len(snps.SAMPLE.unique())} samples in SNPs file."
+                )
+            )
+
+        if set(all_names) != set(snps.SAMPLE.unique()):
+            raise ValueError(
+                sp.error(
+                    f"Expected sample names did not match sample names in SNPs file.\n\
+                    Expected: {sorted(all_names)}\n  Found:{sorted(snps.SAMPLE.unique())}"
+                )
+            )
+
+    def _build_phase_table(self, ) -> pd.DataFrame:
 
         if self.phasefile is None:
-            raise ValueError("Naughty lil' coder, this file doesn't exist")
+            raise ValueError("Naughty lil' coder, this (phase) file doesn't exist! (╯°□°)╯︵ ┻━┻")
 
         # Read in phasing output
         phases = pd.read_table(
@@ -317,22 +407,22 @@ class ReaderOfSNPs:
             usecols=["CHR", "POS", "PHASE"],
             quoting=3,
             low_memory=False,
-            dtype={"CHR": "category", "PHASE": "string"},
+            dtype={"CHR": "category", "PHASE": "string", "POS": np.uint32},
             # dtype={"CHR": str, "POS": np.uint32},
         )
 
-        phases = downcast_integer_cols(phases)
+        # phases = downcast_integer_cols(phases)
 
         phases = phases.loc[phases["CHR"] == self.curr_chromosome]
 
         # phases["FLIP"] = phases.PHASE.str.contains("1|0", regex=False).astype(np.int8)  # noqa: W605
         # phases["NOFLIP"] = phases.PHASE.str.contains("0|1", regex=False).astype(np.int8)  # noqa: W605
-        phases["FLIP"] = phases["PHASE"].str.contains("1|0", regex=False)
-        phases["NOFLIP"] = phases["PHASE"].str.contains("0|1", regex=False)
+        phases["FLIP"] = phases["PHASE"].str.contains("1|0", regex=False).astype(np.int8)
+        phases["NOFLIP"] = phases["PHASE"].str.contains("0|1", regex=False).astype(np.int8)
 
         # Drop entries without phasing output
         # phases = phases[phases.FLIP + phases.NOFLIP > 0]
-        phases = phases.loc[phases["FLIP"] | phases["NOFLIP"]]
+        phases = phases.loc[(phases["FLIP"] > 0 ) | (phases["NOFLIP"] > 0)]
 
         # For exact duplicate entries, drop one
         phases = phases.drop_duplicates()
@@ -346,119 +436,127 @@ def read_snps(baf_file, curr_chromosome, all_names, phasefile=None):
     """
     Read and validate SNP data for this patient (TSV table output from HATCHet deBAF.py).
     """
-    all_names = all_names[1:]  # remove normal sample -- not looking for SNP counts from normal
-
-    snpsv = load_baf_file_snps(all_names, baf_file, curr_chromosome)
-
-    if phasefile is not None:
-        phases = build_phase_table(curr_chromosome, phasefile)
-
-        # Merge tables: keep only those SNPs for which we have phasing output
-        snpsv = pd.merge(snpsv, phases, on=["CHR", "POS"], how="inner")
-
-    # Create counts array and find SNPs that are not present in all samples
-    snp_counts = snpsv.pivot(index="POS", columns="SAMPLE", values="TOTAL")
-    missing_pos = snp_counts.isna().any(axis=1)
-
-    # Remove SNPs that are absent in any sample
-    snp_counts = snp_counts.dropna(axis=0)
-    snpsv = snpsv[~snpsv.POS.isin(missing_pos[missing_pos].index)]
-
-    # Pivot table for dataframe should match counts array and have no missing entries
-    check_pivot = snpsv.pivot(index="POS", columns="SAMPLE", values="TOTAL")
-    assert np.array_equal(check_pivot, snp_counts), "SNP file reading failed"
-    assert not np.any(check_pivot.isna()), "SNP file reading failed"
-    assert np.array_equal(
-        all_names, list(snp_counts.columns)
-    )  # make sure that sample order is the same
-
-    return np.array(snp_counts.index), np.array(snp_counts), snpsv
+    snp_reader = ReaderOfSNPs(baf_file, curr_chromosome, all_names, phasefile)
+    return snp_reader.read_those_SNPs()
 
 
-def build_phase_table(curr_chromosome, phasefile):
-    # Read in phasing output
-    phases = pd.read_table(
-        phasefile,
-        # compression="gzip",
-        comment="#",
-        # names="CHR\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tPHASE".split(),
-        names=["CHR", "POS", "ID", "REF", "ALT", "QUAL", "FILTER", "INFO", "FORMAT", "PHASE"],
-        usecols=["CHR", "POS", "PHASE"],
-        quoting=3,
-        low_memory=False,
-        dtype={"CHR": "category", "PHASE": "string"},
-        # dtype={"CHR": str, "POS": np.uint32},
-    )
-
-    phases = downcast_integer_cols(phases)
-
-    phases = phases.loc[phases["CHR"] == curr_chromosome]
-
-    # phases["FLIP"] = phases.PHASE.str.contains("1|0", regex=False).astype(np.int8)  # noqa: W605
-    # phases["NOFLIP"] = phases.PHASE.str.contains("0|1", regex=False).astype(np.int8)  # noqa: W605
-    phases["FLIP"] = phases["PHASE"].str.contains("1|0", regex=False)
-    phases["NOFLIP"] = phases["PHASE"].str.contains("0|1", regex=False)
-
-    # Drop entries without phasing output
-    # phases = phases[phases.FLIP + phases.NOFLIP > 0]
-    phases = phases.loc[phases["FLIP"] | phases["NOFLIP"]]
-
-    # For exact duplicate entries, drop one
-    phases = phases.drop_duplicates()
-
-    # For duplicate entries with the same (CHR, POS) but different phase, drop all
-    phases = phases.drop_duplicates(subset=["CHR", "POS"], keep=False)
-    return phases
+# def read_snps(baf_file, curr_chromosome, all_names, phasefile=None):
+#     """
+#     Read and validate SNP data for this patient (TSV table output from HATCHet deBAF.py).
+#     """
+#     all_names = all_names[1:]  # remove normal sample -- not looking for SNP counts from normal
+#
+#     snpsv = load_baf_file_snps(all_names, baf_file, curr_chromosome)
+#
+#     if phasefile is not None:
+#         phases = build_phase_table(curr_chromosome, phasefile)
+#
+#         # Merge tables: keep only those SNPs for which we have phasing output
+#         snpsv = pd.merge(snpsv, phases, on=["CHR", "POS"], how="inner")
+#
+#     # Create counts array and find SNPs that are not present in all samples
+#     snp_counts = snpsv.pivot(index="POS", columns="SAMPLE", values="TOTAL")
+#     missing_pos = snp_counts.isna().any(axis=1)
+#
+#     # Remove SNPs that are absent in any sample
+#     snp_counts = snp_counts.dropna(axis=0)
+#     snpsv = snpsv[~snpsv.POS.isin(missing_pos[missing_pos].index)]
+#
+#     # Pivot table for dataframe should match counts array and have no missing entries
+#     check_pivot = snpsv.pivot(index="POS", columns="SAMPLE", values="TOTAL")
+#     assert np.array_equal(check_pivot, snp_counts), "SNP file reading failed"
+#     assert not np.any(check_pivot.isna()), "SNP file reading failed"
+#     assert np.array_equal(
+#         all_names, list(snp_counts.columns)
+#     )  # make sure that sample order is the same
+#
+#     return np.array(snp_counts.index), np.array(snp_counts), snpsv
 
 
-def load_baf_file_snps(all_names, baf_file, curr_chromosome):
-    # Read in HATCHet BAF table
-    all_snps = pd.read_table(
-        baf_file,
-        names=["CHR", "POS", "SAMPLE", "ALT", "REF"],
-        dtype={
-            "CHR": "category",
-            # "POS": np.uint32,
-            "SAMPLE": "category",
-            # "ALT": np.uint32,
-            # "REF": np.uint32,
-        },
-    )
-
-    all_snps = downcast_integer_cols(all_snps)
-
-    # Keep only SNPs on this chromosome
-    snps = all_snps.loc[all_snps["CHR"] == curr_chromosome]
-    snps = snps.sort_values(by=["POS", "SAMPLE"], ignore_index=True)
-    # snps = snps.reset_index(drop=True)
-
-    if len(snps) == 0:
-        raise ValueError(
-            sp.error(
-                f"Chromosome {curr_chromosome} not found in SNPs file (chromosomes in file: {all_snps.CHR.unique()})"
-            )
-        )
-
-    n_samples = len(all_names)
-    if n_samples != len(snps.SAMPLE.unique()):
-        raise ValueError(
-            sp.error(
-                f"Expected {n_samples} samples, found {len(snps.SAMPLE.unique())} samples in SNPs file."
-            )
-        )
-
-    if set(all_names) != set(snps.SAMPLE.unique()):
-        raise ValueError(
-            sp.error(
-                f"Expected sample names did not match sample names in SNPs file.\n\
-                Expected: {sorted(all_names)}\n  Found:{sorted(snps.SAMPLE.unique())}"
-            )
-        )
-
-    # Add total counts column
-    # snpsv = snps.copy()
-    snps["TOTAL"] = snps.ALT + snps.REF
-    return snps
+# def build_phase_table(curr_chromosome, phasefile):
+#     # Read in phasing output
+#     phases = pd.read_table(
+#         phasefile,
+#         # compression="gzip",
+#         comment="#",
+#         # names="CHR\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tPHASE".split(),
+#         names=["CHR", "POS", "ID", "REF", "ALT", "QUAL", "FILTER", "INFO", "FORMAT", "PHASE"],
+#         usecols=["CHR", "POS", "PHASE"],
+#         quoting=3,
+#         low_memory=False,
+#         dtype={"CHR": "category", "PHASE": "string"},
+#         # dtype={"CHR": str, "POS": np.uint32},
+#     )
+#
+#     phases = downcast_integer_cols(phases)
+#
+#     phases = phases.loc[phases["CHR"] == curr_chromosome]
+#
+#     # phases["FLIP"] = phases.PHASE.str.contains("1|0", regex=False).astype(np.int8)  # noqa: W605
+#     # phases["NOFLIP"] = phases.PHASE.str.contains("0|1", regex=False).astype(np.int8)  # noqa: W605
+#     phases["FLIP"] = phases["PHASE"].str.contains("1|0", regex=False)
+#     phases["NOFLIP"] = phases["PHASE"].str.contains("0|1", regex=False)
+#
+#     # Drop entries without phasing output
+#     # phases = phases[phases.FLIP + phases.NOFLIP > 0]
+#     phases = phases.loc[phases["FLIP"] | phases["NOFLIP"]]
+#
+#     # For exact duplicate entries, drop one
+#     phases = phases.drop_duplicates()
+#
+#     # For duplicate entries with the same (CHR, POS) but different phase, drop all
+#     phases = phases.drop_duplicates(subset=["CHR", "POS"], keep=False)
+#     return phases
+#
+#
+# def load_baf_file_snps(all_names, baf_file, curr_chromosome):
+#     # Read in HATCHet BAF table
+#     all_snps = pd.read_table(
+#         baf_file,
+#         names=["CHR", "POS", "SAMPLE", "ALT", "REF"],
+#         dtype={
+#             "CHR": "category",
+#             # "POS": np.uint32,
+#             "SAMPLE": "category",
+#             # "ALT": np.uint32,
+#             # "REF": np.uint32,
+#         },
+#     )
+#
+#     all_snps = downcast_integer_cols(all_snps)
+#
+#     # Keep only SNPs on this chromosome
+#     snps = all_snps.loc[all_snps["CHR"] == curr_chromosome]
+#     snps = snps.sort_values(by=["POS", "SAMPLE"], ignore_index=True)
+#     # snps = snps.reset_index(drop=True)
+#
+#     if len(snps) == 0:
+#         raise ValueError(
+#             sp.error(
+#                 f"Chromosome {curr_chromosome} not found in SNPs file (chromosomes in file: {all_snps.CHR.unique()})"
+#             )
+#         )
+#
+#     n_samples = len(all_names)
+#     if n_samples != len(snps.SAMPLE.unique()):
+#         raise ValueError(
+#             sp.error(
+#                 f"Expected {n_samples} samples, found {len(snps.SAMPLE.unique())} samples in SNPs file."
+#             )
+#         )
+#
+#     if set(all_names) != set(snps.SAMPLE.unique()):
+#         raise ValueError(
+#             sp.error(
+#                 f"Expected sample names did not match sample names in SNPs file.\n\
+#                 Expected: {sorted(all_names)}\n  Found:{sorted(snps.SAMPLE.unique())}"
+#             )
+#         )
+#
+#     # Add total counts column
+#     # snpsv = snps.copy()
+#     snps["TOTAL"] = snps.ALT + snps.REF
+#     return snps
 
 
 def adaptive_bins_arm(
