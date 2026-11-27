@@ -40,17 +40,6 @@ class CombineCountsArgs:
     ref_version: str
 
 
-def downcast_integer_cols(df: pd.DataFrame, unsigned=True) -> pd.DataFrame:
-    df = df.convert_dtypes()
-    integer_cols = df.select_dtypes(include="integer").columns
-    if unsigned:
-        downcast_type = "unsigned"
-    else:
-        downcast_type = "integer"
-    df[integer_cols] = df[integer_cols].apply(pd.to_numeric, downcast=downcast_type)
-    return df
-
-
 class PoolLauncher:
     __slots__ = "_args", "_n_workers", "_chr2centro"
 
@@ -278,8 +267,6 @@ class ReaderOfSNPs:
             },
         )
 
-        # all_snps = downcast_integer_cols(all_snps)
-
         snps = all_snps.loc[all_snps["CHR"] == self.curr_chromosome]
 
         self._validate_baf_snps(all_names, all_snps, snps)
@@ -319,38 +306,58 @@ class ReaderOfSNPs:
         if self.phasefile is None:
             raise ValueError("Naughty lil' coder, this (phase) file doesn't exist! (╯°□°)╯︵ ┻━┻")
 
-        # Read in phasing output
         phases = pd.read_table(
             self.phasefile,
-            # compression="gzip",
             comment="#",
-            # names="CHR\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tPHASE".split(),
             names=["CHR", "POS", "ID", "REF", "ALT", "QUAL", "FILTER", "INFO", "FORMAT", "PHASE"],
-            usecols=["CHR", "POS", "PHASE"],
+            usecols=["CHR", "POS", "FORMAT", "PHASE"],
             quoting=3,
             low_memory=False,
-            dtype={"CHR": "category", "PHASE": "string", "POS": np.uint32},
-            # dtype={"CHR": str, "POS": np.uint32},
+            dtype={"CHR": "category", "PHASE": "string", "POS": np.uint32, "FORMAT": "category"},
         )
-
-        # phases = downcast_integer_cols(phases)
 
         phases = phases.loc[phases["CHR"] == self.curr_chromosome]
 
-        # phases["FLIP"] = phases.PHASE.str.contains("1|0", regex=False).astype(np.int8)  # noqa: W605
-        # phases["NOFLIP"] = phases.PHASE.str.contains("0|1", regex=False).astype(np.int8)  # noqa: W605
-        phases["FLIP"] = phases["PHASE"].str.contains("1|0", regex=False).astype(np.int8)
-        phases["NOFLIP"] = phases["PHASE"].str.contains("0|1", regex=False).astype(np.int8)
+        phases = self._parse_phase_column(phases)
+
+        # phases["FLIP"] = phases["PHASE"].str.contains("1|0", regex=False).astype(np.int8)
+        # phases["NOFLIP"] = phases["PHASE"].str.contains("0|1", regex=False).astype(np.int8)
+
+        phases["FLIP"] = (phases["PHASE"] == "1|0").astype(np.int8)
+        phases["NOFLIP"] = (phases["PHASE"] == "0|1").astype(np.int8)
 
         # Drop entries without phasing output
-        # phases = phases[phases.FLIP + phases.NOFLIP > 0]
         phases = phases.loc[(phases["FLIP"] > 0) | (phases["NOFLIP"] > 0)]
-
-        # For exact duplicate entries, drop one
         phases = phases.drop_duplicates()
-
         # For duplicate entries with the same (CHR, POS) but different phase, drop all
         phases = phases.drop_duplicates(subset=["CHR", "POS"], keep=False)
+        return phases
+
+    # noinspection PyMethodMayBeStatic
+    def _parse_phase_column(self, phases: pd.DataFrame) -> pd.DataFrame:
+        phase_col = "PHASE"
+        grouped = phases.groupby("FORMAT")
+
+        df_list = []
+
+        for fmt, sub_df in grouped:
+            fmt_split = str(fmt).split(":")
+            try:
+                gt_pos = fmt_split.index("GT")
+            except ValueError as e:
+                # TODO: warning about missing GT for this chunk?
+                continue
+            phase_col_splits = sub_df[phase_col].str.split(pat=":", regex=False, expand=True)
+            sub_df[phase_col] = phase_col_splits[gt_pos]
+            sub_df = sub_df.drop(columns=["FORMAT"])
+            df_list.append(sub_df)
+
+        phases = pd.concat(df_list, ignore_index=True)
+
+        valid_phase_genotypes = {"1|0", "0|1"}
+        phases = phases.loc[phases[phase_col].isin(valid_phase_genotypes)]
+        phases[phase_col] = phases[phase_col].astype("category")
+
         return phases
 
 
