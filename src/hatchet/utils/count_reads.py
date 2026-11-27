@@ -7,12 +7,11 @@ import pandas as pd
 import gzip
 import subprocess
 import traceback
-from importlib.resources import path
-import hatchet.data
 
 from hatchet.utils.ArgParsing import parse_count_reads_args
 from hatchet.utils.Supporting import log, logArgs, error
 import hatchet.utils.TotalCounting as tc
+from hatchet.utils.count_utils import load_centromere_table
 
 
 def main(args=None):
@@ -99,44 +98,8 @@ def main(args=None):
                 raise ValueError(error("Missing some counts files!"))
 
         ### Aggregate count files into count arrays for adaptive binning ###
-        # (formerly formArray)
-        use_chr = args["use_chr"]
-
         n_workers = min(len(chromosomes), processes)
-
-        # Read in centromere locations table
-        with path(hatchet.data, f'{args["refversion"]}.centromeres.txt') as centromeres:
-            centromeres = pd.read_table(
-                centromeres,
-                header=None,
-                names=["CHR", "START", "END", "NAME", "gieStain"],
-            )
-
-        chr2centro = {}
-        for ch in centromeres.CHR.unique():
-            my_df = centromeres[centromeres.CHR == ch]
-            assert (my_df.gieStain == "acen").all()
-            # Each centromere should consist of 2 adjacent segments
-            assert len(my_df == 2)
-            assert my_df.START.max() == my_df.END.min()
-            if use_chr:
-                if ch.startswith("chr"):
-                    chr2centro[ch] = my_df.START.min(), my_df.END.max()
-                else:
-                    chr2centro["chr" + ch] = my_df.START.min(), my_df.END.max()
-            else:
-                if ch.startswith("chr"):
-                    chr2centro[ch[3:]] = my_df.START.min(), my_df.END.max()
-                else:
-                    chr2centro[ch] = my_df.START.min(), my_df.END.max()
-
-        for ch in chromosomes:
-            if ch not in chr2centro:
-                raise ValueError(
-                    error(
-                        f"Chromosome {ch} not found in centromeres file. Inspect file provided as -C argument."
-                    )
-                )
+        chr2centro = load_centromere_table(chromosomes, args["refversion"], args["use_chr"])
 
         # Use Tabix to index per-position coverage bed files for each sample
         for name in names:

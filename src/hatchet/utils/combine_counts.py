@@ -13,9 +13,9 @@ from scipy.stats import binom, norm
 from scipy.special import softmax
 from numpy.typing import NDArray
 
-import hatchet.data
 from hatchet.utils.ArgParsing import parse_combine_counts_args
 import hatchet.utils.Supporting as sp
+from hatchet.utils.count_utils import load_centromere_table
 from hatchet.utils.rd_gccorrect import rd_gccorrect
 
 
@@ -167,42 +167,6 @@ def main(args=None):
     [os.remove(f) for f in outfiles]
 
     sp.log(msg="# Done\n", level="STEP")
-
-
-def load_centromere_table(chromosomes, ref_version, use_chr):
-    # Read in centromere locations table
-    with path(hatchet.data, f'{ref_version}.centromeres.txt') as centromeres:
-        centromeres = pd.read_table(
-            centromeres,
-            header=None,
-            names=["CHR", "START", "END", "NAME", "gieStain"],
-        )
-    chr2centro = {}
-    for ch in centromeres.CHR.unique():
-        my_df = centromeres[centromeres.CHR == ch]
-        assert (my_df.gieStain == "acen").all()
-        # Each centromere should consist of 2 adjacent segments
-        assert len(my_df == 2)
-        assert my_df.START.max() == my_df.END.min()
-        if use_chr:
-            if ch.startswith("chr"):
-                chr2centro[ch] = my_df.START.min(), my_df.END.max()
-            else:
-                chr2centro["chr" + ch] = my_df.START.min(), my_df.END.max()
-        else:
-            if ch.startswith("chr"):
-                chr2centro[ch[3:]] = my_df.START.min(), my_df.END.max()
-            else:
-                chr2centro[ch] = my_df.START.min(), my_df.END.max()
-
-    for ch in chromosomes:
-        if ch not in chr2centro:
-            raise ValueError(
-                sp.error(
-                    f"Chromosome {ch} not found in centromeres file. Inspect file provided as -C argument."
-                )
-            )
-    return chr2centro
 
 
 class ReaderOfSNPs:
