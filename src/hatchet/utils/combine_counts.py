@@ -39,11 +39,12 @@ class CombineCountsArgs:
     multisample: bool
     ref_version: str
 
+
 def downcast_integer_cols(df: pd.DataFrame, unsigned=True) -> pd.DataFrame:
     df = df.convert_dtypes()
     integer_cols = df.select_dtypes(include="integer").columns
     if unsigned:
-        downcast_type="unsigned"
+        downcast_type = "unsigned"
     else:
         downcast_type = "integer"
     df[integer_cols] = df[integer_cols].apply(pd.to_numeric, downcast=downcast_type)
@@ -60,13 +61,9 @@ class PoolLauncher:
         self._chr2centro = load_centromere_table(args.chromosomes, args.ref_version, args.use_chr)
 
     def launch_that_pool(self):
-        # params = self._build_worker_params()
         args = self._args
-        chromosomes = args.chromosomes
         chr2centro = self._chr2centro
 
-        # with Pool(self._n_workers) as p:
-        #     p.map(run_chromosome_wrapper, params)
         with ProcessPoolExecutor(max_workers=self._n_workers, mp_context=get_context("spawn")) as pool:
             pool_results = {
                 pool.submit(
@@ -87,7 +84,7 @@ class PoolLauncher:
                     args.max_snps_per_block,
                     args.test_alpha,
                 )
-                for chrom in chromosomes
+                for chrom in args.chromosomes
             }
 
             for future in as_completed(pool_results):
@@ -103,33 +100,6 @@ class PoolLauncher:
         outfile = self._args.outfile
         return [f"{outfile}.{chrom}" for chrom in self._args.chromosomes]
 
-    def _build_worker_params(self):
-        args = self._args
-        chromosomes = args.chromosomes
-        chr2centro = self._chr2centro
-
-        params = [
-            (
-                args.baffile,
-                args.sample_names,
-                chrom,
-                f"{args.outfile}.{chrom}",
-                chr2centro[chrom][0],
-                chr2centro[chrom][1],
-                args.min_snp_reads,
-                args.min_total_reads,
-                args.array,
-                chrom.endswith(("X", "Y")),
-                args.multisample,
-                args.phase,
-                args.blocksize,
-                args.max_snps_per_block,
-                args.test_alpha,
-            )
-            for chrom in chromosomes
-        ]
-        return params
-
 
 def main(args=None):
     sp.log(msg="# Parsing and checking input arguments\n", level="STEP")
@@ -141,57 +111,8 @@ def main(args=None):
 
     sweet_lil_launcher.launch_that_pool()
 
-    # baffile = args["baffile"]
-    # threads = args["processes"]
-    # chromosomes = args["chromosomes"]
-    outfile = args["outfile"]
-    all_names = args["sample_names"]
-    # msr = args["min_snp_reads"]
-    # mtr = args["min_total_reads"]
-    # use_chr = args["use_chr"]
-    # phase = args["phase"]
-    # blocksize = args["blocksize"]
-    # max_snps_per_block = args["max_snps_per_block"]
-    # test_alpha = args["test_alpha"]
-    # multisample = args["multisample"]
-    # referencefasta = args["referencefasta"]
-    # ref_version = args["ref_version"]
-
-    # n_workers = min(len(chromosomes), threads)
-    #
-    # chr2centro = load_centromere_table(chromosomes, combine_counts_args.ref_version, combine_counts_args.use_chr)
-    #
-    # isX = {ch: ch.endswith("X") for ch in chromosomes}
-    # isY = {ch: ch.endswith("Y") for ch in chromosomes}
-    #
-    # # form parameters for each worker
-    # params = [
-    #     (
-    #         baffile,
-    #         all_names,
-    #         ch,
-    #         outfile + f".{ch}",
-    #         chr2centro[ch][0],
-    #         chr2centro[ch][1],
-    #         msr,
-    #         mtr,
-    #         args["array"],
-    #         isX[ch] or isY[ch],
-    #         multisample,
-    #         phase,
-    #         blocksize,
-    #         max_snps_per_block,
-    #         test_alpha,
-    #     )
-    #     for ch in chromosomes
-    # ]
-    # # dispatch workers
-    # """
-    # for p in params:
-    #     run_chromosome_wrapper(p)
-    # """
-    # with Pool(n_workers) as p:
-    #     p.map(run_chromosome_wrapper, params)
+    outfile = combine_counts_args.outfile
+    # all_names = args["sample_names"]
 
     sp.log(
         msg="# Merging per-chromosome bb files and correcting read counts\n",
@@ -209,7 +130,7 @@ def main(args=None):
     # For each sample, correct read counts to account for differences in coverage (as in HATCHet)
     # (i.e., multiply read counts by total-reads-normal/total-reads-sample)
     rc = pd.read_table(args["totalcounts"], header=None, names=["SAMPLE", "#READS"])
-    normal_name = all_names[0]
+    normal_name = combine_counts_args.sample_names[0]
     nreads_normal = rc[rc.SAMPLE == normal_name].iloc[0]["#READS"]
     for sample in rc.SAMPLE.unique():
         if sample == normal_name:
@@ -298,7 +219,8 @@ def load_centromere_table(chromosomes, ref_version, use_chr):
 class ReaderOfSNPs:
     __slots__ = "all_names", "baf_file", "curr_chromosome", "phasefile"
 
-    def __init__(self, baf_file: str, curr_chromosome: str, all_names: list[str|LiteralString], phasefile:str|None=None):
+    def __init__(self, baf_file: str, curr_chromosome: str, all_names: list[str | LiteralString],
+                 phasefile: str | None = None):
         self.all_names = all_names[1:]
         self.baf_file = baf_file
         self.curr_chromosome = curr_chromosome
@@ -337,7 +259,7 @@ class ReaderOfSNPs:
         assert not np.any(check_pivot.isna()), "SNP file reading failed"
         assert np.array_equal(
             self.all_names, list(snp_counts.columns)
-        ), f"{self.all_names} vs. {list(snp_counts.columns)}" # make sure that sample order is the same
+        ), f"{self.all_names} vs. {list(snp_counts.columns)}"  # make sure that sample order is the same
 
     def load_baf_file_snps(self) -> pd.DataFrame:
 
@@ -422,7 +344,7 @@ class ReaderOfSNPs:
 
         # Drop entries without phasing output
         # phases = phases[phases.FLIP + phases.NOFLIP > 0]
-        phases = phases.loc[(phases["FLIP"] > 0 ) | (phases["NOFLIP"] > 0)]
+        phases = phases.loc[(phases["FLIP"] > 0) | (phases["NOFLIP"] > 0)]
 
         # For exact duplicate entries, drop one
         phases = phases.drop_duplicates()
@@ -438,125 +360,6 @@ def read_snps(baf_file, curr_chromosome, all_names, phasefile=None):
     """
     snp_reader = ReaderOfSNPs(baf_file, curr_chromosome, all_names, phasefile)
     return snp_reader.read_those_SNPs()
-
-
-# def read_snps(baf_file, curr_chromosome, all_names, phasefile=None):
-#     """
-#     Read and validate SNP data for this patient (TSV table output from HATCHet deBAF.py).
-#     """
-#     all_names = all_names[1:]  # remove normal sample -- not looking for SNP counts from normal
-#
-#     snpsv = load_baf_file_snps(all_names, baf_file, curr_chromosome)
-#
-#     if phasefile is not None:
-#         phases = build_phase_table(curr_chromosome, phasefile)
-#
-#         # Merge tables: keep only those SNPs for which we have phasing output
-#         snpsv = pd.merge(snpsv, phases, on=["CHR", "POS"], how="inner")
-#
-#     # Create counts array and find SNPs that are not present in all samples
-#     snp_counts = snpsv.pivot(index="POS", columns="SAMPLE", values="TOTAL")
-#     missing_pos = snp_counts.isna().any(axis=1)
-#
-#     # Remove SNPs that are absent in any sample
-#     snp_counts = snp_counts.dropna(axis=0)
-#     snpsv = snpsv[~snpsv.POS.isin(missing_pos[missing_pos].index)]
-#
-#     # Pivot table for dataframe should match counts array and have no missing entries
-#     check_pivot = snpsv.pivot(index="POS", columns="SAMPLE", values="TOTAL")
-#     assert np.array_equal(check_pivot, snp_counts), "SNP file reading failed"
-#     assert not np.any(check_pivot.isna()), "SNP file reading failed"
-#     assert np.array_equal(
-#         all_names, list(snp_counts.columns)
-#     )  # make sure that sample order is the same
-#
-#     return np.array(snp_counts.index), np.array(snp_counts), snpsv
-
-
-# def build_phase_table(curr_chromosome, phasefile):
-#     # Read in phasing output
-#     phases = pd.read_table(
-#         phasefile,
-#         # compression="gzip",
-#         comment="#",
-#         # names="CHR\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tPHASE".split(),
-#         names=["CHR", "POS", "ID", "REF", "ALT", "QUAL", "FILTER", "INFO", "FORMAT", "PHASE"],
-#         usecols=["CHR", "POS", "PHASE"],
-#         quoting=3,
-#         low_memory=False,
-#         dtype={"CHR": "category", "PHASE": "string"},
-#         # dtype={"CHR": str, "POS": np.uint32},
-#     )
-#
-#     phases = downcast_integer_cols(phases)
-#
-#     phases = phases.loc[phases["CHR"] == curr_chromosome]
-#
-#     # phases["FLIP"] = phases.PHASE.str.contains("1|0", regex=False).astype(np.int8)  # noqa: W605
-#     # phases["NOFLIP"] = phases.PHASE.str.contains("0|1", regex=False).astype(np.int8)  # noqa: W605
-#     phases["FLIP"] = phases["PHASE"].str.contains("1|0", regex=False)
-#     phases["NOFLIP"] = phases["PHASE"].str.contains("0|1", regex=False)
-#
-#     # Drop entries without phasing output
-#     # phases = phases[phases.FLIP + phases.NOFLIP > 0]
-#     phases = phases.loc[phases["FLIP"] | phases["NOFLIP"]]
-#
-#     # For exact duplicate entries, drop one
-#     phases = phases.drop_duplicates()
-#
-#     # For duplicate entries with the same (CHR, POS) but different phase, drop all
-#     phases = phases.drop_duplicates(subset=["CHR", "POS"], keep=False)
-#     return phases
-#
-#
-# def load_baf_file_snps(all_names, baf_file, curr_chromosome):
-#     # Read in HATCHet BAF table
-#     all_snps = pd.read_table(
-#         baf_file,
-#         names=["CHR", "POS", "SAMPLE", "ALT", "REF"],
-#         dtype={
-#             "CHR": "category",
-#             # "POS": np.uint32,
-#             "SAMPLE": "category",
-#             # "ALT": np.uint32,
-#             # "REF": np.uint32,
-#         },
-#     )
-#
-#     all_snps = downcast_integer_cols(all_snps)
-#
-#     # Keep only SNPs on this chromosome
-#     snps = all_snps.loc[all_snps["CHR"] == curr_chromosome]
-#     snps = snps.sort_values(by=["POS", "SAMPLE"], ignore_index=True)
-#     # snps = snps.reset_index(drop=True)
-#
-#     if len(snps) == 0:
-#         raise ValueError(
-#             sp.error(
-#                 f"Chromosome {curr_chromosome} not found in SNPs file (chromosomes in file: {all_snps.CHR.unique()})"
-#             )
-#         )
-#
-#     n_samples = len(all_names)
-#     if n_samples != len(snps.SAMPLE.unique()):
-#         raise ValueError(
-#             sp.error(
-#                 f"Expected {n_samples} samples, found {len(snps.SAMPLE.unique())} samples in SNPs file."
-#             )
-#         )
-#
-#     if set(all_names) != set(snps.SAMPLE.unique()):
-#         raise ValueError(
-#             sp.error(
-#                 f"Expected sample names did not match sample names in SNPs file.\n\
-#                 Expected: {sorted(all_names)}\n  Found:{sorted(snps.SAMPLE.unique())}"
-#             )
-#         )
-#
-#     # Add total counts column
-#     # snpsv = snps.copy()
-#     snps["TOTAL"] = snps.ALT + snps.REF
-#     return snps
 
 
 def adaptive_bins_arm(
@@ -1684,10 +1487,6 @@ def run_chromosome(
         sp.log(msg=str(e), level="ERROR")
         traceback.print_exc()
         raise e
-
-
-def run_chromosome_wrapper(param):
-    run_chromosome(*param)
 
 
 if __name__ == "__main__":
