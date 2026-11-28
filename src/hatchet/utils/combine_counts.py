@@ -53,6 +53,8 @@ class PoolLauncher:
         args = self._args
         chr2centro = self._chr2centro
 
+        processed_out_files = []
+
         with ProcessPoolExecutor(max_workers=self._n_workers, mp_context=get_context("spawn")) as pool:
             pool_results = {
                 pool.submit(
@@ -82,12 +84,10 @@ class PoolLauncher:
                 if exception is not None:
                     raise exception
 
+                processed_out_files.append(future.result())
                 pool_results.remove(future)
                 del future
-
-    def get_outfiles(self):
-        outfile = self._args.outfile
-        return [f"{outfile}.{chrom}" for chrom in self._args.chromosomes]
+        return processed_out_files
 
 
 def main(args=None):
@@ -98,7 +98,7 @@ def main(args=None):
 
     sweet_lil_launcher = PoolLauncher(combine_counts_args)
 
-    sweet_lil_launcher.launch_that_pool()
+    outfiles = sweet_lil_launcher.launch_that_pool()
 
     outfile = combine_counts_args.outfile
 
@@ -107,8 +107,7 @@ def main(args=None):
         level="STEP",
     )
     # merge all BB files together to get the one remaining BB file
-    # outfiles = [a[3] for a in params]
-    outfiles = sweet_lil_launcher.get_outfiles()
+
     bbs = [pd.read_table(bb, dtype={"#CHR": str}) for bb in outfiles]
     big_bb = pd.concat(bbs)
     big_bb = big_bb.sort_values(by=["#CHR", "START", "SAMPLE"])
@@ -641,7 +640,7 @@ def run_chromosome(
     blocksize,
     max_snps_per_block,
     test_alpha,
-):
+) -> str:
     """
     Perform adaptive binning and infer BAFs to produce a HATCHet BB file for a single chromosome.
     """
@@ -652,7 +651,7 @@ def run_chromosome(
                 msg=f"Output file already exists, skipping chromosome {chromosome}\n",
                 level="INFO",
             )
-            return
+            return outfile
 
         bin_builder, min_snp_reads, snpsv = parse_chrom_input_init_bin_builder(
             all_names,
@@ -712,6 +711,8 @@ def run_chromosome(
         bb.to_csv(outfile, index=False, sep="\t")
 
         sp.log(msg=f"Done chromosome {chromosome}\n", level="INFO")
+
+        return outfile
     except Exception as e:
         sp.log(msg=f"Error in chromosome {chromosome}:", level="ERROR")
         sp.log(msg=str(e), level="ERROR")
@@ -730,7 +731,7 @@ def parse_chrom_input_init_bin_builder(
     min_total_reads,
     phasefile,
     xy,
-) -> tuple[AdaptiveBinner, int, pd.DataFrame|None]:
+) -> tuple[AdaptiveBinner, int, pd.DataFrame | None]:
     complete_thresholds, total_counts = load_chrom_reads_arrays_from_disk(arraystem, chromosome)
 
     # TODO: identify whether XX or XY, and only avoid SNPs/BAFs for XY
