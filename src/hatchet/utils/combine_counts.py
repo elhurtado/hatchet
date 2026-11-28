@@ -730,7 +730,7 @@ def parse_chrom_input_init_bin_builder(
     min_total_reads,
     phasefile,
     xy,
-):
+) -> tuple[AdaptiveBinner, int, pd.DataFrame|None]:
     complete_thresholds, total_counts = load_chrom_reads_arrays_from_disk(arraystem, chromosome)
 
     # TODO: identify whether XX or XY, and only avoid SNPs/BAFs for XY
