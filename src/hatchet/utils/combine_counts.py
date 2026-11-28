@@ -4,7 +4,6 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 import os
 import subprocess
 import traceback
-from importlib.resources import path
 from typing import LiteralString
 
 import numpy as np
@@ -15,6 +14,7 @@ from numpy.typing import NDArray
 
 from hatchet.utils.ArgParsing import parse_combine_counts_args
 import hatchet.utils.Supporting as sp
+from hatchet.utils.adaptive_binner import AdaptiveBinner
 from hatchet.utils.count_utils import load_centromere_table
 from hatchet.utils.rd_gccorrect import rd_gccorrect
 
@@ -129,14 +129,11 @@ def main(args=None):
         my_bb = big_bb[big_bb.SAMPLE == sample]
 
         # Correct the tumor reads propotionally to the total reads in corresponding samples
-        big_bb.loc[big_bb.SAMPLE == sample, "CORRECTED_READS"] = (
-                my_bb.TOTAL_READS * correction
-        ).astype(np.int64)
+        big_bb.loc[big_bb.SAMPLE == sample, "CORRECTED_READS"] = (my_bb.TOTAL_READS * correction).astype(np.int64)
 
         # Recompute RDR according to the corrected tumor reads
         big_bb.loc[big_bb.SAMPLE == sample, "RD"] = (
-                big_bb.loc[big_bb.SAMPLE == sample, "CORRECTED_READS"]
-                / big_bb.loc[big_bb.SAMPLE == sample, "NORMAL_READS"]
+            big_bb.loc[big_bb.SAMPLE == sample, "CORRECTED_READS"] / big_bb.loc[big_bb.SAMPLE == sample, "NORMAL_READS"]
         )
 
     if "NORMAL_READS" not in big_bb:
@@ -148,9 +145,7 @@ def main(args=None):
         level="STEP",
     )
 
-    autosomes = set(
-        [ch for ch in big_bb["#CHR"] if not (ch.endswith("X") or ch.endswith("Y"))]
-    )
+    autosomes = set([ch for ch in big_bb["#CHR"] if not (ch.endswith("X") or ch.endswith("Y"))])
     autosomal_bb = big_bb[big_bb["#CHR"].isin(autosomes)].copy()
 
     # perform GC bias correction
@@ -172,8 +167,9 @@ def main(args=None):
 class ReaderOfSNPs:
     __slots__ = "all_names", "baf_file", "curr_chromosome", "phasefile"
 
-    def __init__(self, baf_file: str, curr_chromosome: str, all_names: list[str | LiteralString],
-                 phasefile: str | None = None):
+    def __init__(
+        self, baf_file: str, curr_chromosome: str, all_names: list[str | LiteralString], phasefile: str | None = None
+    ):
         self.all_names = all_names[1:]
         self.baf_file = baf_file
         self.curr_chromosome = curr_chromosome
@@ -186,30 +182,52 @@ class ReaderOfSNPs:
         if self.phasefile is not None:
             snpsv = self._keep_only_phased_SNPs(snpsv)
 
-        snp_counts, snpsv = self._filter_SNPs_if_not_present_in_all_samples(snpsv)
+        # snp_counts, snpsv = self._filter_SNPs_if_not_present_in_all_samples(snpsv)
+        snpsv = self._filter_SNPs_if_not_present_in_all_samples(snpsv)
+        snp_counts = snpsv.pivot(index="POS", columns="SAMPLE", values="TOTAL")
 
-        self._validate_snp_counts(snp_counts, snpsv)
+        self._validate_snp_counts(snp_counts)
 
         return snp_counts.index.to_numpy(), snp_counts.to_numpy(), snpsv
 
     # noinspection PyMethodMayBeStatic
-    def _filter_SNPs_if_not_present_in_all_samples(self, snpsv) -> tuple[pd.DataFrame, pd.DataFrame]:
-        snp_counts = snpsv.pivot(index="POS", columns="SAMPLE", values="TOTAL")
-        missing_pos = snp_counts.isna().any(axis=1)
-        snp_counts = snp_counts.dropna(axis=0)
-        snpsv = snpsv.loc[~snpsv["POS"].isin(missing_pos[missing_pos].index)]
-        return snp_counts, snpsv
+    def _filter_SNPs_if_not_present_in_all_samples(self, snpsv) -> pd.DataFrame:
+        # snp_counts = snpsv.pivot(index="POS", columns="SAMPLE", values="TOTAL")
+        # missing_pos = snp_counts.isna().any(axis=1)
+        # snp_counts = snp_counts.dropna(axis=0)
+        # snpsv = snpsv.loc[~snpsv["POS"].isin(missing_pos[missing_pos].index)]
+
+        num_samples = snpsv["SAMPLE"].nunique()
+
+        if "PHASE" in snpsv.columns:
+            grp_cols = ["POS", "PHASE"]
+        else:
+            grp_cols = "POS"
+
+        group_transform = snpsv.groupby(grp_cols)["SAMPLE"].transform("size")
+        snpsv = snpsv.loc[group_transform == num_samples]
+        # snp_counts2 = new_snerpsv.pivot(index="POS", columns="SAMPLE", values="TOTAL")
+
+        return snpsv
 
     def _keep_only_phased_SNPs(self, snpsv) -> pd.DataFrame:
         phases = self._build_phase_table()
-        snpsv = pd.merge(snpsv, phases, on=["CHR", "POS"], how="left")
+
+        # unique_phase_set = set(phases["POS"].unique())
+        # unique_snps_set = set(snpsv["POS"].unique())
+        #
+        # shared_snps = unique_phase_set.intersection(unique_snps_set)
+        #
+        # not_shared = unique_phase_set.difference(unique_snps_set)
+
+        snpsv = pd.merge(snpsv, phases, on=["CHR", "POS"], how="inner")
         return snpsv
 
-    def _validate_snp_counts(self, snp_counts, snpsv):
+    def _validate_snp_counts(self, snp_counts):
         # Pivot table for dataframe should match counts array and have no missing entries
-        check_pivot = snpsv.pivot(index="POS", columns="SAMPLE", values="TOTAL")
-        assert np.array_equal(check_pivot, snp_counts), "SNP file reading failed"
-        assert not np.any(check_pivot.isna()), "SNP file reading failed"
+        # check_pivot = snpsv.pivot(index="POS", columns="SAMPLE", values="TOTAL")
+        # assert np.array_equal(check_pivot, snp_counts), "SNP file reading failed"
+        assert not np.any(snp_counts.isna()), "SNP file reading failed"
         assert np.array_equal(
             self.all_names, list(snp_counts.columns)
         ), f"{self.all_names} vs. {list(snp_counts.columns)}"  # make sure that sample order is the same
@@ -252,20 +270,16 @@ class ReaderOfSNPs:
         n_samples = len(all_names)
         if n_samples != len(snps.SAMPLE.unique()):
             raise ValueError(
-                sp.error(
-                    f"Expected {n_samples} samples, found {len(snps.SAMPLE.unique())} samples in SNPs file."
-                )
+                sp.error(f"Expected {n_samples} samples, found {len(snps.SAMPLE.unique())} samples in SNPs file.")
             )
 
         if set(all_names) != set(snps.SAMPLE.unique()):
-            raise ValueError(
-                sp.error(
-                    f"Expected sample names did not match sample names in SNPs file.\n\
-                    Expected: {sorted(all_names)}\n  Found:{sorted(snps.SAMPLE.unique())}"
-                )
-            )
+            raise ValueError(sp.error(f"Expected sample names did not match sample names in SNPs file.\n\
+                    Expected: {sorted(all_names)}\n  Found:{sorted(snps.SAMPLE.unique())}"))
 
-    def _build_phase_table(self, ) -> pd.DataFrame:
+    def _build_phase_table(
+        self,
+    ) -> pd.DataFrame:
 
         if self.phasefile is None:
             raise ValueError("Naughty lil' coder, this (phase) file doesn't exist! (╯°□°)╯︵ ┻━┻")
@@ -334,12 +348,12 @@ def read_snps(baf_file, curr_chromosome, all_names, phasefile=None):
 
 
 def adaptive_bins_arm(
-        snp_thresholds,
-        total_counts,
-        snp_positions,
-        snp_counts,
-        min_snp_reads=2000,
-        min_total_reads=5000,
+    snp_thresholds,
+    total_counts,
+    snp_positions,
+    snp_counts,
+    min_snp_reads=2000,
+    min_total_reads=5000,
 ):
     """
     Compute adaptive bins for a single chromosome arm.
@@ -407,9 +421,7 @@ def adaptive_bins_arm(
         # adding total reads
         bin_total += total_counts[i - 1, even_index]
 
-        if np.all(bin_snp >= min_snp_reads) and np.all(
-                bin_total - total_counts[i, odd_index] >= min_total_reads
-        ):
+        if np.all(bin_snp >= min_snp_reads) and np.all(bin_total - total_counts[i, odd_index] >= min_total_reads):
             # end this bin
             starts.append(my_start)
             ends.append(next_threshold)
@@ -438,22 +450,110 @@ def adaptive_bins_arm(
         starts.append(snp_thresholds[0])
         ends.append(snp_thresholds[-1])
 
-        bin_total = (
-                np.sum(total_counts[:, even_index], axis=0) - total_counts[-1, odd_index]
-        )
+        bin_total = np.sum(total_counts[:, even_index], axis=0) - total_counts[-1, odd_index]
         totals.append(bin_total)
         rdrs.append(bin_total[1:] / bin_total[0])
 
     # add whatever excess at the end to the last bin
     if ends[-1] < snp_thresholds[-1]:
         # combine the last complete bin with the remainder
-        last_start_idx = np.where(
-            (snp_thresholds == starts[-1] - 1) | (snp_thresholds == starts[-1])
-        )[0][0]
-        bin_total = (
-                np.sum(total_counts[last_start_idx:, even_index], axis=0)
-                - total_counts[-1, odd_index]
+        last_start_idx = np.where((snp_thresholds == starts[-1] - 1) | (snp_thresholds == starts[-1]))[0][0]
+        bin_total = np.sum(total_counts[last_start_idx:, even_index], axis=0) - total_counts[-1, odd_index]
+        totals[-1] = bin_total
+        rdrs[-1] = bin_total[1:] / bin_total[0]
+        ends[-1] = snp_thresholds[-1]
+
+    return starts, ends, totals, rdrs
+
+
+def adaptive_bins_arm2(
+    snp_thresholds,
+    total_counts,
+    reads_df: pd.DataFrame,
+    snp_counts_df: pd.DataFrame,
+    min_snp_reads=2000,
+    min_total_reads=5000,
+):
+    """
+    Compute adaptive bins for a single chromosome arm.
+    Parameters:
+        snp_thresholds: length <n> array of 1-based genomic positions of candidate bin thresholds
+
+        total_counts: <n> x <2d> np.ndarray
+            entry [i, 2j] contains the number of reads starting in [snp_thresholds[i], snp_thresholds[i + 1]) in sample
+            j (only the first n-1 positions are populated) entry [i, 2j + 1] contains the number of reads covering
+            position snp_thresholds[i] in sample j
+
+        snp_counts_df: <m> x <d> pandas DataFrame containing the number of overlapping reads at each of the <m> valid SNP
+            positions in <d> samples, indexed by SNP 1-based genomic position
+
+        min_snp_reads: the minimum number of SNP-covering reads required in each bin and each sample
+        min_total_reads: the minimum number of total reads required in each bin and each sample
+
+    """
+
+    n_samples = int(total_counts.shape[1] / 2)
+
+    # number of reads that start between snp_thresholds[i] and snp_thresholds[i + 1]
+    even_index = np.array([i * 2 for i in range(int(n_samples))], dtype=np.int8)
+    # number of reads overlapping position snp_thresholds[i]
+    odd_index = np.array([i * 2 + 1 for i in range(int(n_samples))], dtype=np.int8)
+
+    bin_total = np.zeros(n_samples)
+    bin_snp = np.zeros(n_samples - 1)
+
+    starts = []
+    ends = []
+
+    my_start = snp_thresholds[0]
+
+    rdrs = []
+    totals = []
+
+    for i in range(1, len(snp_thresholds)):
+        next_threshold = snp_thresholds[i]
+
+        snp_window = snp_counts_df.loc[my_start:next_threshold]
+        snp_window_total = np.sum(snp_window.to_numpy(copy=False), axis=0, out=bin_snp)
+
+        bin_total += total_counts[i - 1, even_index]
+
+        if np.all(bin_snp >= min_snp_reads) and np.all(bin_total - total_counts[i, odd_index] >= min_total_reads):
+            # end this bin
+            starts.append(my_start)
+            ends.append(next_threshold)
+
+            # to get the total reads, subtract the number of reads covering the threshold position
+            bin_total -= total_counts[i, odd_index]
+            totals.append(bin_total)
+
+            # compute RDR
+            rdrs.append(bin_total[1:] / bin_total[0])
+
+            # and start a new one
+            bin_total = np.zeros(n_samples)
+            bin_snp = np.zeros(n_samples - 1)
+            my_start = ends[-1] + 1
+
+    # handle the case of 1 bin
+    if len(ends) == 0:
+        sp.log(
+            msg="WARNING: found only 1 bin in chromosome arm, may not meet MSR and MTR\t",
+            level="WARN",
         )
+        assert len(starts) == 0
+        starts.append(snp_thresholds[0])
+        ends.append(snp_thresholds[-1])
+
+        bin_total = np.sum(total_counts[:, even_index], axis=0) - total_counts[-1, odd_index]
+        totals.append(bin_total)
+        rdrs.append(bin_total[1:] / bin_total[0])
+
+    # add whatever excess at the end to the last bin
+    if ends[-1] < snp_thresholds[-1]:
+        # combine the last complete bin with the remainder
+        last_start_idx = np.where((snp_thresholds == starts[-1] - 1) | (snp_thresholds == starts[-1]))[0][0]
+        bin_total = np.sum(total_counts[last_start_idx:, even_index], axis=0) - total_counts[-1, odd_index]
         totals[-1] = bin_total
         rdrs[-1] = bin_total[1:] / bin_total[0]
         ends[-1] = snp_thresholds[-1]
@@ -478,24 +578,17 @@ def EM(totals_in, alts_in, start, tol=1e-6):
 
             # E-step
             assert 0 + tol < baf < 1 - tol, (baf, totals, alts, start)
-            M = (totals - 2.0 * alts) * np.log(baf) + (2.0 * alts - totals) * np.log(
-                1.0 - baf
-            )
+            M = (totals - 2.0 * alts) * np.log(baf) + (2.0 * alts - totals) * np.log(1.0 - baf)
             M = np.exp(np.clip(a=M, a_min=-100, a_max=100))
             phases = np.reciprocal(1 + M)
 
             # M-step
-            baf = float(
-                np.sum(totals * (1 - phases) + alts * (2.0 * phases - 1))
-            ) / float(np.sum(totals))
+            baf = float(np.sum(totals * (1 - phases) + alts * (2.0 * phases - 1))) / float(np.sum(totals))
 
         assert 0 + tol < baf < 1 - tol, (baf, totals, alts, start)
         lpmf = binom.logpmf
         log_likelihood = float(
-            np.sum(
-                phases * lpmf(k=alts, n=totals, p=baf)
-                + (1 - phases) * lpmf(k=alts, n=totals, p=1 - baf)
-            )
+            np.sum(phases * lpmf(k=alts, n=totals, p=baf) + (1 - phases) * lpmf(k=alts, n=totals, p=1 - baf))
         )
         return baf, phases, log_likelihood
 
@@ -514,17 +607,11 @@ def apply_EM(totals_in, alts_in):
     )
 
 
-def compute_baf_wrapper(
-        bin_snps, blocksize, max_snps_per_block, test_alpha, multisample
-):
+def compute_baf_wrapper(bin_snps, blocksize, max_snps_per_block, test_alpha, multisample):
     if multisample:
-        return compute_baf_task_multi(
-            bin_snps, blocksize, max_snps_per_block, test_alpha
-        )
+        return compute_baf_task_multi(bin_snps, blocksize, max_snps_per_block, test_alpha)
     else:
-        return compute_baf_task_single(
-            bin_snps, blocksize, max_snps_per_block, test_alpha
-        )
+        return compute_baf_task_single(bin_snps, blocksize, max_snps_per_block, test_alpha)
 
 
 def compute_baf_task_single(bin_snps, blocksize, max_snps_per_block, test_alpha):
@@ -597,9 +684,7 @@ def compute_baf_task_multi(bin_snps, blocksize, max_snps_per_block, test_alpha):
 
         alts = bin_snps.pivot(index="SAMPLE", columns="START", values="ALT").to_numpy()
         refs = bin_snps.pivot(index="SAMPLE", columns="START", values="REF").to_numpy()
-        n_snps = (bin_snps["#SNPS"].sum() / len(bin_snps.SAMPLE.unique())).astype(
-            np.uint32
-        )
+        n_snps = (bin_snps["#SNPS"].sum() / len(bin_snps.SAMPLE.unique())).astype(np.uint32)
 
     else:
         alts = bin_snps.pivot(index="SAMPLE", columns="POS", values="ALT").to_numpy()
@@ -631,18 +716,14 @@ def compute_baf_task_multi(bin_snps, blocksize, max_snps_per_block, test_alpha):
 
 
 def multisample_em(alts, refs, start, tol=10e-6):
-    assert (
-            refs.shape == alts.shape
-    ), "Alternate and reference count arrays must have the same shape"
+    assert refs.shape == alts.shape, "Alternate and reference count arrays must have the same shape"
     assert 0 < start <= 0.5, "Initial estimate must be in (0, 0.5]"
 
     totals = alts + refs
 
     n_samples, n_snps = alts.shape
     totals_sum = np.sum(totals, axis=1)
-    assert np.all(
-        totals_sum > 0
-    ), "Every bin must have >0 SNP-covering reads in each sample!"
+    assert np.all(totals_sum > 0), "Every bin must have >0 SNP-covering reads in each sample!"
 
     e_arr = np.zeros((2, n_snps))
 
@@ -874,12 +955,8 @@ def collapse_blocks(df, blocks, singletons, orphans, ch):
                 my_snps = df0.iloc[block]
                 start = my_snps.POS.min()
                 end = my_snps.POS.max()
-                alt = np.sum(
-                    my_snps.FLIP * my_snps.REF + (1 - my_snps.FLIP) * my_snps.ALT
-                ).astype(np.uint64)
-                ref = np.sum(
-                    my_snps.FLIP * my_snps.ALT + (1 - my_snps.FLIP) * my_snps.REF
-                ).astype(np.uint64)
+                alt = np.sum(my_snps.FLIP * my_snps.REF + (1 - my_snps.FLIP) * my_snps.ALT).astype(np.uint64)
+                ref = np.sum(my_snps.FLIP * my_snps.ALT + (1 - my_snps.FLIP) * my_snps.REF).astype(np.uint64)
                 total = np.sum(my_snps.TOTAL)
                 n_snps = len(my_snps)
                 rows.append([ch, start, end, sample, alt, ref, total, n_snps])
@@ -926,9 +1003,7 @@ def merge_data(bins, dfs, bafs, sample_names, chromosome):
                 dfs[i].POS.min(),
                 dfs[i].POS.max(),
             )
-            snpcounts_from_df = (
-                dfs[i].pivot(index="POS", columns="SAMPLE", values="TOTAL").sum(axis=0)
-            )
+            snpcounts_from_df = dfs[i].pivot(index="POS", columns="SAMPLE", values="TOTAL").sum(axis=0)
 
         for j in range(len(sample_names)):
             sample = sample_names[j]
@@ -1030,19 +1105,17 @@ def segmented_piecewise(X, pieces=2):
                     best_tprime = tprime
 
             A[t, p] = best_cost
-            backpoint[t, p] = (
-                best_tprime  # if this throws a TypeError for int(None), then X may have NaNs
-            )
+            backpoint[t, p] = best_tprime  # if this throws a TypeError for int(None), then X may have NaNs
     return A, backpoint
 
 
 def correct_haplotypes(
-        orig_bafs,
-        min_prop_switch=0.01,
-        n_segments=20,
-        min_switch_density=0.1,
-        min_mean_baf=0.48,
-        minmax_al_imb=0.02,
+    orig_bafs,
+    min_prop_switch=0.01,
+    n_segments=20,
+    min_switch_density=0.1,
+    min_mean_baf=0.48,
+    minmax_al_imb=0.02,
 ):
     n_bins = orig_bafs.shape[0]
     if n_bins == 1:
@@ -1094,9 +1167,7 @@ def correct_haplotypes(
             level="INFO",
         )
         # Segment using the mean BAFs only - faster and more reliable than using all samples
-        A, bp = segmented_piecewise(
-            np.mean(bafs, axis=1).reshape(-1, 1), pieces=n_segments
-        )
+        A, bp = segmented_piecewise(np.mean(bafs, axis=1).reshape(-1, 1), pieces=n_segments)
 
         ts = backtrack(bp[:, :n_segments])
 
@@ -1107,35 +1178,22 @@ def correct_haplotypes(
         new_start = np.where(np.array(ts) == 0)[0][-1]
         ts = ts[new_start:]
 
-        segments = [orig_bafs[ts[i]: ts[i + 1]] for i in range(len(ts) - 1)]
+        segments = [orig_bafs[ts[i] : ts[i + 1]] for i in range(len(ts) - 1)]
 
         # Identify problematic segments as those with many switches and mean near 0.5
         # (note that mean(BAF_i) across samples i is always <= 0.5 by def. from EM function)
         switch_densities = np.array(
             [
-                len(
-                    haplotype_switches[
-                        (haplotype_switches >= ts[i]) & (haplotype_switches < ts[i + 1])
-                        ]
-                )
+                len(haplotype_switches[(haplotype_switches >= ts[i]) & (haplotype_switches < ts[i + 1])])
                 / (ts[i + 1] - ts[i])
                 for i in range(len(ts) - 1)
             ]
         )
-        segment_means = np.array(
-            [(np.mean(s) if len(s) > 0 else 0.5) for s in segments]
-        )
+        segment_means = np.array([(np.mean(s) if len(s) > 0 else 0.5) for s in segments])
 
         # ALSO only correct segments with allelic imbalance at least <min_al_imb> in at least 1 sample
         segment_imbalances = np.array(
-            [
-                (
-                    np.max(np.abs(0.5 - np.mean(np.minimum(s, 1 - s), axis=0)))
-                    if len(s) > 0
-                    else 0
-                )
-                for s in segments
-            ]
+            [(np.max(np.abs(0.5 - np.mean(np.minimum(s, 1 - s), axis=0))) if len(s) > 0 else 0) for s in segments]
         )
 
         """
@@ -1165,9 +1223,7 @@ def correct_haplotypes(
         for s_idx in range(len(segments)):
             if s_idx in bad_segments:
                 seg = segments[s_idx].copy()
-                assert (
-                        len(seg) > 0
-                ), "Haplotype switch correction flagged a length-0 segment"
+                assert len(seg) > 0, "Haplotype switch correction flagged a length-0 segment"
 
                 # Identify the sample with the most extreme allelic imbalance for this segment
                 minseg = np.minimum(seg, 1 - seg)
@@ -1200,21 +1256,21 @@ def correct_haplotypes(
 
 
 def run_chromosome(
-        baffile,
-        all_names,
-        chromosome,
-        outfile,
-        centromere_start,
-        centromere_end,
-        min_snp_reads,
-        min_total_reads,
-        arraystem,
-        xy,
-        multisample,
-        phasefile,
-        blocksize,
-        max_snps_per_block,
-        test_alpha,
+    baffile,
+    all_names,
+    chromosome,
+    outfile,
+    centromere_start,
+    centromere_end,
+    min_snp_reads,
+    min_total_reads,
+    arraystem,
+    xy,
+    multisample,
+    phasefile,
+    blocksize,
+    max_snps_per_block,
+    test_alpha,
 ):
     """
     Perform adaptive binning and infer BAFs to produce a HATCHet BB file for a single chromosome.
@@ -1228,17 +1284,10 @@ def run_chromosome(
             )
             return
 
-        sp.log(
-            msg=f"Loading intermediate files for chromosome {chromosome}\n",
-            level="INFO",
-        )
-        total_counts = np.loadtxt(
-            os.path.join(arraystem, f"{chromosome}.total"), dtype=np.uint32
-        )
-        complete_thresholds = np.loadtxt(
-            os.path.join(arraystem, f"{chromosome}.thresholds"),
-            dtype=np.uint32,
-        )
+        complete_thresholds, total_counts = load_chrom_reads_arrays_from_disk(arraystem, chromosome)
+
+        # reads_df = pd.DataFrame(data=total_counts, index=complete_thresholds)
+        # reads_df = reads_df.sort_index()
 
         # TODO: identify whether XX or XY, and only avoid SNPs/BAFs for XY
         if xy:
@@ -1250,12 +1299,8 @@ def run_chromosome(
 
             # TODO: do this procedure only for XY individuals
             ### construct dummy SNP positions and all-0 snpcounts array for binning
-            before_centromere = complete_thresholds[
-                complete_thresholds <= centromere_start
-                ]
-            after_centromere = complete_thresholds[
-                complete_thresholds >= centromere_end
-                ]
+            before_centromere = complete_thresholds[complete_thresholds <= centromere_start]
+            after_centromere = complete_thresholds[complete_thresholds >= centromere_end]
             positions_p = np.mean(
                 np.vstack([before_centromere[:-1], before_centromere[1:]]),
                 axis=0,
@@ -1271,181 +1316,165 @@ def run_chromosome(
         else:
             # sp.log(msg=f"Reading SNPs file for chromosome {chromosome}\n", level = "INFO")
             # Load SNP positions and counts for this chromosome
-            positions, snp_counts, snpsv = read_snps(
-                baffile, chromosome, all_names, phasefile=phasefile
-            )
+            positions, snp_counts, snpsv = read_snps(baffile, chromosome, all_names, phasefile=phasefile)
 
-        sp.log(msg=f"Binning p arm of chromosome {chromosome}\n", level="INFO")
-        if len(np.where(positions <= centromere_start)[0]) > 0:
-            # There may not be a SNP between the centromere end and the next SNP threshold
-            # Goal for p arm is to END at the FIRST threshold that is AFTER the LAST SNP BEFORE the centromere
-            last_snp_before_centromere = positions[
-                np.where(positions < centromere_start)[0][-1]
-            ]
-            last_threshold_before_centromere = complete_thresholds[
-                np.where(complete_thresholds > last_snp_before_centromere)[0][0]
-            ]
+        bin_builder = AdaptiveBinner(
+            positions,
+            snp_counts,
+            complete_thresholds,
+            total_counts,
+            chromosome,
+            centromere_start,
+            centromere_end,
+            min_snp_reads,
+            min_total_reads,
+        )
 
-            p_idx = np.where(complete_thresholds <= last_threshold_before_centromere)[0]
-            p_thresholds = complete_thresholds[p_idx]
-            p_counts = total_counts[p_idx]
+        bins_p = bin_builder.bin_p_arm()
 
-            p_snp_idx = np.where(positions <= last_threshold_before_centromere)[0]
-            p_positions = positions[p_snp_idx]
-            p_snpcounts = snp_counts[p_snp_idx]
-
-            # Identify bins
-            bins_p = adaptive_bins_arm(
-                snp_thresholds=p_thresholds,
-                total_counts=p_counts,
-                snp_positions=p_positions,
-                snp_counts=p_snpcounts,
-                min_snp_reads=min_snp_reads,
-                min_total_reads=min_total_reads,
-            )
-
-            starts_p = bins_p[0]
-            ends_p = bins_p[1]
-            # Partition SNPs for BAF inference
-
-            # Infer BAF
-            if xy:
-                # TODO: compute BAFs for XX
-                dfs_p = None
-                bafs_p = None
-            else:
-                dfs_p = [
-                    snpsv[(snpsv.POS >= starts_p[i]) & (snpsv.POS <= ends_p[i])]
-                    for i in range(len(starts_p))
-                ]
-
-                if len(dfs_p) > 1:
-                    for i in range(len(dfs_p)):
-                        assert np.all(
-                            dfs_p[i]
-                            .pivot(index="POS", columns="SAMPLE", values="TOTAL")
-                            .sum(axis=0)
-                            >= min_snp_reads
-                        ), i
-
-                bafs_p = [
-                    compute_baf_wrapper(
-                        d,
-                        blocksize,
-                        max_snps_per_block,
-                        test_alpha,
-                        multisample,
-                    )
-                    for d in dfs_p
-                ]
-
-            bb_p = merge_data(bins_p, dfs_p, bafs_p, all_names, chromosome)
-
-            bafs_p = bb_p.pivot(
-                index=["#CHR", "START"], columns="SAMPLE", values="BAF"
-            ).to_numpy()
-            if bafs_p.shape[0] > 2:
-                sp.log(msg="Correcting haplotype switches on p arm...\n", level="STEP")
-                # TODO: pass through other parameters to correct_haplotypes
-                corrected_bafs_p, _ = correct_haplotypes(bafs_p)
-
-                sp.log(
-                    msg=f"{len(bb_p)}, {len(bb_p.SAMPLE.unique())}, \
-                        {bafs_p.shape}, {corrected_bafs_p.shape} {corrected_bafs_p.flatten().shape}\n",
-                    level="DEBUG",
-                )
-
-                # flatten these results out and put them back into the BAF array
-                bb_p["ORIGINAL_BAF"] = bb_p.BAF
-                bb_p["BAF"] = corrected_bafs_p.flatten()
-        else:
-            sp.log(msg=f"No SNPs found in p arm for {chromosome}\n", level="INFO")
+        if bins_p is None:
             bb_p = None
-
-        sp.log(msg=f"Binning q arm of chromosome {chromosome}\n", level="INFO")
-
-        if len(np.where(positions >= centromere_end)[0]) > 0:
-            # There may not be a SNP between the centromere end and the next SNP threshold
-            # Goal for q arm is to start at the latest threshold that is before the first SNP after the centromere
-            first_snp_after_centromere = positions[
-                np.where(positions > centromere_end)[0][0]
-            ]
-            first_threshold_after_centromere = complete_thresholds[
-                np.where(complete_thresholds < first_snp_after_centromere)[0][-1]
-            ]
-
-            q_idx = np.where(complete_thresholds >= first_threshold_after_centromere)[0]
-            q_thresholds = complete_thresholds[q_idx]
-            q_counts = total_counts[q_idx]
-
-            q_snp_idx = np.where(positions >= first_threshold_after_centromere)[0]
-            q_positions = positions[q_snp_idx]
-            q_snpcounts = snp_counts[q_snp_idx]
-
-            bins_q = adaptive_bins_arm(
-                snp_thresholds=q_thresholds,
-                total_counts=q_counts,
-                snp_positions=q_positions,
-                snp_counts=q_snpcounts,
-                min_snp_reads=min_snp_reads,
-                min_total_reads=min_total_reads,
+        else:
+            bb_p = infer_p_baf(
+                all_names,
+                bins_p,
+                blocksize,
+                chromosome,
+                max_snps_per_block,
+                min_snp_reads,
+                multisample,
+                snpsv,
+                test_alpha,
+                xy,
             )
 
-            starts_q = bins_q[0]
-            ends_q = bins_q[1]
+        bins_q = bin_builder.bin_q_arm()
 
-            if xy:
-                dfs_q = None
-                bafs_q = None
-            else:
-                # Partition SNPs for BAF inference
-                dfs_q = [
-                    snpsv[(snpsv.POS >= starts_q[i]) & (snpsv.POS <= ends_q[i])]
-                    for i in range(len(starts_q))
-                ]
-
-                if len(dfs_q) > 1:
-                    for i in range(len(dfs_q)):
-                        assert np.all(
-                            dfs_q[i]
-                            .pivot(index="POS", columns="SAMPLE", values="TOTAL")
-                            .sum(axis=0)
-                            >= min_snp_reads
-                        ), i
-
-                # Infer BAF
-                bafs_q = [
-                    compute_baf_wrapper(
-                        d,
-                        blocksize,
-                        max_snps_per_block,
-                        test_alpha,
-                        multisample,
-                    )
-                    for d in dfs_q
-                ]
-
-            bb_q = merge_data(bins_q, dfs_q, bafs_q, all_names, chromosome)
-
-            bafs_q = bb_q.pivot(
-                index=["#CHR", "START"], columns="SAMPLE", values="BAF"
-            ).to_numpy()
-            if bafs_q.shape[0] > 2:
-                sp.log(msg="Correcting haplotype switches on q arm...\n", level="STEP")
-                # TODO: pass through other parameters to correct_haplotypes
-                corrected_bafs_q, _ = correct_haplotypes(bafs_q)
-
-                # flatten these results out and put them back into the BAF array
-                bb_q["ORIGINAL_BAF"] = bb_q.BAF
-                bb_q["BAF"] = corrected_bafs_q.flatten()
-        else:
-            sp.log(msg=f"No SNPs found in q arm for {chromosome}\n", level="INFO")
+        if bins_q is None:
             bb_q = None
+        else:
+            bb_q = infer_q_baf(
+                all_names,
+                bins_q,
+                blocksize,
+                chromosome,
+                max_snps_per_block,
+                min_snp_reads,
+                multisample,
+                snpsv,
+                test_alpha,
+                xy,
+            )
+
+
+        # sp.log(msg=f"Binning p arm of chromosome {chromosome}\n", level="INFO")
+        # if len(np.where(positions <= centromere_start)[0]) > 0:
+        #     # There may not be a SNP between the centromere end and the next SNP threshold
+        #     # Goal for p arm is to END at the FIRST threshold that is AFTER the LAST SNP BEFORE the centromere
+        #     last_snp_before_centromere = positions[np.where(positions < centromere_start)[0][-1]]
+        #     last_threshold_before_centromere = complete_thresholds[
+        #         np.where(complete_thresholds > last_snp_before_centromere)[0][0]
+        #     ]
+        #
+        #     p_idx = np.where(complete_thresholds <= last_threshold_before_centromere)[0]
+        #     p_thresholds = complete_thresholds[p_idx]
+        #     p_counts = total_counts[p_idx]
+        #
+        #     p_snp_idx = np.where(positions <= last_threshold_before_centromere)[0]
+        #     p_positions = positions[p_snp_idx]
+        #     p_snpcounts = snp_counts[p_snp_idx]
+        #
+        #     # Identify bins
+        #     bins_p = adaptive_bins_arm(
+        #         snp_thresholds=p_thresholds,
+        #         total_counts=p_counts,
+        #         snp_positions=p_positions,
+        #         snp_counts=p_snpcounts,
+        #         min_snp_reads=min_snp_reads,
+        #         min_total_reads=min_total_reads,
+        #     )
+        #
+        #     bb_p = infer_p_baf(
+        #         all_names,
+        #         bins_p,
+        #         blocksize,
+        #         chromosome,
+        #         max_snps_per_block,
+        #         min_snp_reads,
+        #         multisample,
+        #         snpsv,
+        #         test_alpha,
+        #         xy,
+        #     )
+        # else:
+        #     sp.log(msg=f"No SNPs found in p arm for {chromosome}\n", level="INFO")
+        #     bb_p = None
+
+        # sp.log(msg=f"Binning q arm of chromosome {chromosome}\n", level="INFO")
+        #
+        # if len(np.where(positions >= centromere_end)[0]) > 0:
+        #     # There may not be a SNP between the centromere end and the next SNP threshold
+        #     # Goal for q arm is to start at the latest threshold that is before the first SNP after the centromere
+        #     # first_snp_after_centromere = positions[
+        #     #     np.where(positions > centromere_end)[0][0]
+        #     # ]
+        #
+        #     # first_snp_after_centromere = positions[np.searchsorted(positions, centromere_end, side="right")]
+        #
+        #     snp_counts_df = pd.DataFrame(data=snp_counts, index=positions)
+        #     snp_counts_df = snp_counts_df.sort_index()
+        #
+        #     first_snp_after_centromere_idx = positions.searchsorted(centromere_end, side="right")
+        #     first_snp_after_centromere = positions[first_snp_after_centromere_idx]
+        #
+        #     # first_threshold_after_centromere = complete_thresholds[
+        #     #     np.where(complete_thresholds < first_snp_after_centromere)[0][-1]
+        #     # ]
+        #
+        #     first_threshold_after_centromere = complete_thresholds[
+        #         complete_thresholds.searchsorted(first_snp_after_centromere, side="left") - 1
+        #     ]
+        #
+        #     first_threshold_after_centromere2 = reads_df.index.searchsorted(first_snp_after_centromere, side="left") - 1
+        #
+        #     sub_reads_df = reads_df.iloc[first_threshold_after_centromere2:]
+        #     sub_snp_counts_df = snp_counts_df.iloc[first_snp_after_centromere_idx:]
+        #
+        #     q_idx = np.where(complete_thresholds >= first_threshold_after_centromere)[0]
+        #     q_thresholds = complete_thresholds[q_idx]
+        #     q_counts = total_counts[q_idx]
+        #
+        #     # q_snp_idx = np.where(positions >= first_threshold_after_centromere)[0]
+        #     # q_positions = positions[q_snp_idx]
+        #     # q_snpcounts = snp_counts[q_snp_idx]
+        #
+        #     bins_q = adaptive_bins_arm2(
+        #         snp_thresholds=q_thresholds,
+        #         total_counts=q_counts,
+        #         reads_df=sub_reads_df,
+        #         snp_counts_df=sub_snp_counts_df,
+        #         min_snp_reads=min_snp_reads,
+        #         min_total_reads=min_total_reads,
+        #     )
+        #
+        #     bb_q = infer_q_baf(
+        #         all_names,
+        #         bins_q,
+        #         blocksize,
+        #         chromosome,
+        #         max_snps_per_block,
+        #         min_snp_reads,
+        #         multisample,
+        #         snpsv,
+        #         test_alpha,
+        #         xy,
+        #     )
+        # else:
+        #     sp.log(msg=f"No SNPs found in q arm for {chromosome}\n", level="INFO")
+        #     bb_q = None
 
         if bb_p is None and bb_q is None:
-            raise ValueError(
-                sp.error(f"No SNPs found on either arm of chromosome {chromosome}!")
-            )
+            raise ValueError(sp.error(f"No SNPs found on either arm of chromosome {chromosome}!"))
 
         bb = pd.concat([bb_p, bb_q])
         bb.to_csv(outfile, index=False, sep="\t")
@@ -1458,6 +1487,120 @@ def run_chromosome(
         sp.log(msg=str(e), level="ERROR")
         traceback.print_exc()
         raise e
+
+
+def infer_q_baf(
+    all_names, bins_q, blocksize, chromosome, max_snps_per_block, min_snp_reads, multisample, snpsv, test_alpha, xy
+):
+    starts_q = bins_q[0]
+    ends_q = bins_q[1]
+
+    if xy:
+        dfs_q = None
+        bafs_q = None
+    else:
+        # Partition SNPs for BAF inference
+        dfs_q = [
+            # snpsv.loc[(snpsv["POS"] >= starts_q[i]) & (snpsv["POS"] <= ends_q[i])]
+            snpsv.loc[snpsv["POS"].between(starts_q[i], ends_q[i])]
+            for i in range(len(starts_q))
+        ]
+
+        if len(dfs_q) > 1:
+            for i in range(len(dfs_q)):
+                assert np.all(
+                    dfs_q[i].pivot(index="POS", columns="SAMPLE", values="TOTAL").sum(axis=0) >= min_snp_reads
+                ), i
+
+        # Infer BAF
+        bafs_q = [
+            compute_baf_wrapper(
+                d,
+                blocksize,
+                max_snps_per_block,
+                test_alpha,
+                multisample,
+            )
+            for d in dfs_q
+        ]
+
+    bb_q = merge_data(bins_q, dfs_q, bafs_q, all_names, chromosome)
+
+    bafs_q = bb_q.pivot(index=["#CHR", "START"], columns="SAMPLE", values="BAF").to_numpy()
+    if bafs_q.shape[0] > 2:
+        sp.log(msg="Correcting haplotype switches on q arm...\n", level="STEP")
+        # TODO: pass through other parameters to correct_haplotypes
+        corrected_bafs_q, _ = correct_haplotypes(bafs_q)
+
+        # flatten these results out and put them back into the BAF array
+        bb_q["ORIGINAL_BAF"] = bb_q.BAF
+        bb_q["BAF"] = corrected_bafs_q.flatten()
+    return bb_q
+
+
+def infer_p_baf(
+    all_names, bins_p, blocksize, chromosome, max_snps_per_block, min_snp_reads, multisample, snpsv, test_alpha, xy
+):
+    starts_p = bins_p[0]
+    ends_p = bins_p[1]
+    # Partition SNPs for BAF inference
+
+    # Infer BAF
+    if xy:
+        # TODO: compute BAFs for XX
+        dfs_p = None
+        bafs_p = None
+    else:
+        dfs_p = [snpsv[(snpsv.POS >= starts_p[i]) & (snpsv.POS <= ends_p[i])] for i in range(len(starts_p))]
+
+        if len(dfs_p) > 1:
+            for i in range(len(dfs_p)):
+                assert np.all(
+                    dfs_p[i].pivot(index="POS", columns="SAMPLE", values="TOTAL").sum(axis=0) >= min_snp_reads
+                ), i
+
+        bafs_p = [
+            compute_baf_wrapper(
+                d,
+                blocksize,
+                max_snps_per_block,
+                test_alpha,
+                multisample,
+            )
+            for d in dfs_p
+        ]
+
+    bb_p = merge_data(bins_p, dfs_p, bafs_p, all_names, chromosome)
+
+    bafs_p = bb_p.pivot(index=["#CHR", "START"], columns="SAMPLE", values="BAF").to_numpy()
+    if bafs_p.shape[0] > 2:
+        sp.log(msg="Correcting haplotype switches on p arm...\n", level="STEP")
+        # TODO: pass through other parameters to correct_haplotypes
+        corrected_bafs_p, _ = correct_haplotypes(bafs_p)
+
+        sp.log(
+            msg=f"{len(bb_p)}, {len(bb_p.SAMPLE.unique())}, \
+                        {bafs_p.shape}, {corrected_bafs_p.shape} {corrected_bafs_p.flatten().shape}\n",
+            level="DEBUG",
+        )
+
+        # flatten these results out and put them back into the BAF array
+        bb_p["ORIGINAL_BAF"] = bb_p.BAF
+        bb_p["BAF"] = corrected_bafs_p.flatten()
+    return bb_p
+
+
+def load_chrom_reads_arrays_from_disk(arraystem, chromosome):
+    sp.log(
+        msg=f"Loading intermediate files for chromosome {chromosome}\n",
+        level="INFO",
+    )
+    total_counts = np.loadtxt(os.path.join(arraystem, f"{chromosome}.total"), dtype=np.uint32)
+    complete_thresholds = np.loadtxt(
+        os.path.join(arraystem, f"{chromosome}.thresholds"),
+        dtype=np.uint32,
+    )
+    return complete_thresholds, total_counts
 
 
 if __name__ == "__main__":
