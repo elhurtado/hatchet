@@ -101,7 +101,6 @@ def main(args=None):
     sweet_lil_launcher.launch_that_pool()
 
     outfile = combine_counts_args.outfile
-    # all_names = args["sample_names"]
 
     sp.log(
         msg="# Merging per-chromosome bb files and correcting read counts\n",
@@ -177,12 +176,11 @@ class ReaderOfSNPs:
 
     def read_those_SNPs(self) -> tuple[NDArray, NDArray, pd.DataFrame]:
 
-        snpsv = self.load_baf_file_snps()
+        snpsv = self.load_snp_allele_counts()
 
         if self.phasefile is not None:
             snpsv = self._keep_only_phased_SNPs(snpsv)
 
-        # snp_counts, snpsv = self._filter_SNPs_if_not_present_in_all_samples(snpsv)
         snpsv = self._filter_SNPs_if_not_present_in_all_samples(snpsv)
         snp_counts = snpsv.pivot(index="POS", columns="SAMPLE", values="TOTAL")
 
@@ -192,11 +190,6 @@ class ReaderOfSNPs:
 
     # noinspection PyMethodMayBeStatic
     def _filter_SNPs_if_not_present_in_all_samples(self, snpsv) -> pd.DataFrame:
-        # snp_counts = snpsv.pivot(index="POS", columns="SAMPLE", values="TOTAL")
-        # missing_pos = snp_counts.isna().any(axis=1)
-        # snp_counts = snp_counts.dropna(axis=0)
-        # snpsv = snpsv.loc[~snpsv["POS"].isin(missing_pos[missing_pos].index)]
-
         num_samples = snpsv["SAMPLE"].nunique()
 
         if "PHASE" in snpsv.columns:
@@ -206,37 +199,31 @@ class ReaderOfSNPs:
 
         group_transform = snpsv.groupby(grp_cols)["SAMPLE"].transform("size")
         snpsv = snpsv.loc[group_transform == num_samples]
-        # snp_counts2 = new_snerpsv.pivot(index="POS", columns="SAMPLE", values="TOTAL")
-
         return snpsv
 
     def _keep_only_phased_SNPs(self, snpsv) -> pd.DataFrame:
         phases = self._build_phase_table()
-
-        # unique_phase_set = set(phases["POS"].unique())
-        # unique_snps_set = set(snpsv["POS"].unique())
-        #
-        # shared_snps = unique_phase_set.intersection(unique_snps_set)
-        #
-        # not_shared = unique_phase_set.difference(unique_snps_set)
-
         snpsv = pd.merge(snpsv, phases, on=["CHR", "POS"], how="inner")
         return snpsv
 
     def _validate_snp_counts(self, snp_counts):
-        # Pivot table for dataframe should match counts array and have no missing entries
-        # check_pivot = snpsv.pivot(index="POS", columns="SAMPLE", values="TOTAL")
-        # assert np.array_equal(check_pivot, snp_counts), "SNP file reading failed"
-        assert not np.any(snp_counts.isna()), "SNP file reading failed"
-        assert np.array_equal(
-            self.all_names, list(snp_counts.columns)
-        ), f"{self.all_names} vs. {list(snp_counts.columns)}"  # make sure that sample order is the same
+        assert not snp_counts.isna().any(), "SNP file reading failed"
 
-    def load_baf_file_snps(self) -> pd.DataFrame:
+        actual_sample_order = list(snp_counts.columns)
+        expected_sample_order = self.all_names
+
+        assert np.array_equal(
+            expected_sample_order, actual_sample_order
+        ), f"{expected_sample_order} vs. {actual_sample_order}"
+
+        # assert np.array_equal(
+        #     self.all_names, list(snp_counts.columns)
+        # ), f"{self.all_names} vs. {list(snp_counts.columns)}"  # make sure that sample order is the same
+
+    def load_snp_allele_counts(self) -> pd.DataFrame:
 
         all_names = self.all_names
 
-        # Read in HATCHet BAF table
         all_snps = pd.read_table(
             self.baf_file,
             names=["CHR", "POS", "SAMPLE", "ALT", "REF"],
@@ -298,9 +285,6 @@ class ReaderOfSNPs:
 
         phases = self._parse_phase_column(phases)
 
-        # phases["FLIP"] = phases["PHASE"].str.contains("1|0", regex=False).astype(np.int8)
-        # phases["NOFLIP"] = phases["PHASE"].str.contains("0|1", regex=False).astype(np.int8)
-
         phases["FLIP"] = (phases["PHASE"] == "1|0").astype(np.int8)
         phases["NOFLIP"] = (phases["PHASE"] == "0|1").astype(np.int8)
 
@@ -329,6 +313,11 @@ class ReaderOfSNPs:
             sub_df[phase_col] = phase_col_splits[gt_pos]
             sub_df = sub_df.drop(columns=["FORMAT"])
             df_list.append(sub_df)
+
+        if len(df_list) == 0:
+            raise ValueError(
+                "Phased VCF FORMAT column has no GT value, VCF assumed to be either unphased or misconstructed"
+            )
 
         phases = pd.concat(df_list, ignore_index=True)
 
