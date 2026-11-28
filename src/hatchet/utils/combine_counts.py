@@ -39,7 +39,38 @@ class CombineCountsArgs:
     ref_version: str
 
 
+def main(args=None):
+    sp.log(msg="# Parsing and checking input arguments\n", level="STEP")
+    args = parse_combine_counts_args(args)
+    combine_counts_args = CombineCountsArgs(**args)
+    sp.logArgs(args, 80)
+
+    sweet_lil_launcher = PoolLauncher(combine_counts_args)
+
+    outfiles = sweet_lil_launcher.launch_that_pool()
+
+    outfile = combine_counts_args.outfile
+
+    big_bb = merge_processed_chrom_bb_tables(outfiles)
+
+    correct_read_counts_per_sample(combine_counts_args.totalcounts, big_bb, combine_counts_args.sample_names)
+
+    autosomal_bb = perform_GC_correction_on_autosomes(big_bb, combine_counts_args)
+
+    # Convert intervals from closed to half-open to match .1bed/HATCHet standard format
+    autosomal_bb.END = autosomal_bb.END + 1
+    autosomal_bb.to_csv(outfile, index=False, sep="\t")
+
+    big_bb.END = big_bb.END + 1
+    big_bb.to_csv(outfile + ".withXY", index=False, sep="\t")
+
+    delete_intermediate_BB_files(outfiles)
+
+    sp.log(msg="# Done\n", level="STEP")
+
+
 class PoolLauncher:
+
     __slots__ = "_args", "_n_workers", "_chr2centro"
 
     def __init__(self, combine_counts_args: CombineCountsArgs):
@@ -89,24 +120,25 @@ class PoolLauncher:
         return processed_out_files
 
 
-def main(args=None):
-    sp.log(msg="# Parsing and checking input arguments\n", level="STEP")
-    args = parse_combine_counts_args(args)
-    combine_counts_args = CombineCountsArgs(**args)
-    sp.logArgs(args, 80)
+def perform_GC_correction_on_autosomes(big_bb, combine_counts_args):
+    sp.log(
+        msg="# Performing GC bias correction on read depth signal\n",
+        level="STEP",
+    )
 
-    sweet_lil_launcher = PoolLauncher(combine_counts_args)
+    autosomes = set([ch for ch in big_bb["#CHR"] if not (ch.endswith("X") or ch.endswith("Y"))])
+    autosomal_bb = big_bb.loc[big_bb["#CHR"].isin(autosomes)].copy()
 
-    outfiles = sweet_lil_launcher.launch_that_pool()
+    # perform GC bias correction
+    autosomal_bb = rd_gccorrect(autosomal_bb, combine_counts_args.referencefasta)
+    return autosomal_bb
 
-    outfile = combine_counts_args.outfile
 
-    big_bb = merge_processed_chrom_bb_tables(outfiles)
-
+def correct_read_counts_per_sample(totalcounts: str, big_bb: pd.DataFrame, sample_names: list[str]):
     # For each sample, correct read counts to account for differences in coverage (as in HATCHet)
     # (i.e., multiply read counts by total-reads-normal/total-reads-sample)
-    rc = pd.read_table(args["totalcounts"], header=None, names=["SAMPLE", "#READS"])
-    normal_name = combine_counts_args.sample_names[0]
+    rc = pd.read_table(totalcounts, header=None, names=["SAMPLE", "#READS"])
+    normal_name = sample_names[0]
     nreads_normal = rc[rc.SAMPLE == normal_name].iloc[0]["#READS"]
     for sample in rc.SAMPLE.unique():
         if sample == normal_name:
@@ -123,31 +155,9 @@ def main(args=None):
             big_bb.loc[big_bb.SAMPLE == sample, "CORRECTED_READS"] / big_bb.loc[big_bb.SAMPLE == sample, "NORMAL_READS"]
         )
 
-    if "NORMAL_READS" not in big_bb:
+    if "NORMAL_READS" not in big_bb.columns:
         sp.log("# NOTE: adding NORMAL_READS column to bb file", level="INFO")
         big_bb["NORMAL_READS"] = (big_bb.CORRECTED_READS / big_bb.RD).astype(np.uint32)
-
-    sp.log(
-        msg="# Performing GC bias correction on read depth signal\n",
-        level="STEP",
-    )
-
-    autosomes = set([ch for ch in big_bb["#CHR"] if not (ch.endswith("X") or ch.endswith("Y"))])
-    autosomal_bb = big_bb[big_bb["#CHR"].isin(autosomes)].copy()
-
-    # perform GC bias correction
-    autosomal_bb = rd_gccorrect(autosomal_bb, combine_counts_args.referencefasta)
-
-    # Convert intervals from closed to half-open to match .1bed/HATCHet standard format
-    autosomal_bb.END = autosomal_bb.END + 1
-    autosomal_bb.to_csv(outfile, index=False, sep="\t")
-
-    big_bb.END = big_bb.END + 1
-    big_bb.to_csv(outfile + ".withXY", index=False, sep="\t")
-
-    delete_intermediate_BB_files(outfiles)
-
-    sp.log(msg="# Done\n", level="STEP")
 
 
 def delete_intermediate_BB_files(outfiles):
@@ -164,7 +174,7 @@ def delete_intermediate_BB_files(outfiles):
         os.remove(chrom_out_file)
 
 
-def merge_processed_chrom_bb_tables(outfiles):
+def merge_processed_chrom_bb_tables(outfiles) -> pd.DataFrame:
     sp.log(
         msg="# Merging per-chromosome bb files and correcting read counts\n",
         level="STEP",
