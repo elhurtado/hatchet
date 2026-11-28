@@ -478,12 +478,15 @@ def segmented_piecewise(X, pieces=2):
 
 def correct_haplotypes(
     orig_bafs,
+    chromosome: str,
+    chrom_arm,
     min_prop_switch=0.01,
     n_segments=20,
     min_switch_density=0.1,
     min_mean_baf=0.48,
     minmax_al_imb=0.02,
 ):
+    sp.log(msg=f"Attempting haplotype corrections in {chromosome} {chrom_arm} arm\n", level="INFO")
     n_bins = orig_bafs.shape[0]
     if n_bins == 1:
         sp.log(
@@ -651,39 +654,22 @@ def run_chromosome(
             )
             return
 
-        complete_thresholds, total_counts = load_chrom_reads_arrays_from_disk(arraystem, chromosome)
-
-        # TODO: identify whether XX or XY, and only avoid SNPs/BAFs for XY
-        if xy:
-            sp.log(
-                msg="Running on sex chromosome -- ignoring SNPs \n",
-                level="INFO",
-            )
-            min_snp_reads = 0
-
-            positions, snp_counts, snpsv = build_sex_chromosome_dummy_snp_tables(
-                all_names,
-                centromere_end,
-                centromere_start,
-                complete_thresholds,
-            )
-
-        else:
-            positions, snp_counts, snpsv = read_snps(baffile, chromosome, all_names, phasefile=phasefile)
-
-        bin_builder = AdaptiveBinner(
-            positions,
-            snp_counts,
-            complete_thresholds,
-            total_counts,
-            chromosome,
-            centromere_start,
+        bin_builder, min_snp_reads, snpsv = parse_chrom_input_init_bin_builder(
+            all_names,
+            arraystem,
+            baffile,
             centromere_end,
+            centromere_start,
+            chromosome,
             min_snp_reads,
             min_total_reads,
+            phasefile,
+            xy,
         )
 
         bins_p = bin_builder.bin_p_arm()
+        bins_q = bin_builder.bin_q_arm()
+        del bin_builder
 
         if bins_p is None:
             bb_p = None
@@ -701,8 +687,6 @@ def run_chromosome(
                 xy,
                 "p",
             )
-
-        bins_q = bin_builder.bin_q_arm()
 
         if bins_q is None:
             bb_q = None
@@ -733,6 +717,52 @@ def run_chromosome(
         sp.log(msg=str(e), level="ERROR")
         traceback.print_exc()
         raise e
+
+
+def parse_chrom_input_init_bin_builder(
+    all_names,
+    arraystem,
+    baffile,
+    centromere_end,
+    centromere_start,
+    chromosome,
+    min_snp_reads,
+    min_total_reads,
+    phasefile,
+    xy,
+):
+    complete_thresholds, total_counts = load_chrom_reads_arrays_from_disk(arraystem, chromosome)
+
+    # TODO: identify whether XX or XY, and only avoid SNPs/BAFs for XY
+    if xy:
+        sp.log(
+            msg="Running on sex chromosome -- ignoring SNPs \n",
+            level="INFO",
+        )
+        min_snp_reads = 0
+
+        positions, snp_counts, snpsv = build_sex_chromosome_dummy_snp_tables(
+            all_names,
+            centromere_end,
+            centromere_start,
+            complete_thresholds,
+        )
+
+    else:
+        positions, snp_counts, snpsv = read_snps(baffile, chromosome, all_names, phasefile=phasefile)
+
+    bin_builder = AdaptiveBinner(
+        positions,
+        snp_counts,
+        complete_thresholds,
+        total_counts,
+        chromosome,
+        centromere_start,
+        centromere_end,
+        min_snp_reads,
+        min_total_reads,
+    )
+    return bin_builder, min_snp_reads, snpsv
 
 
 def build_sex_chromosome_dummy_snp_tables(
@@ -805,9 +835,13 @@ def infer_arm_baf(
 
     bafs_arm = bb_arm.pivot(index=["#CHR", "START"], columns="SAMPLE", values="BAF").to_numpy()
     if bafs_arm.shape[0] > 2:
-        sp.log(msg=f"Correcting haplotype switches on {chrom_arm} arm...\n", level="STEP")
+        sp.log(msg=f"Correcting haplotype switches on {chromosome} {chrom_arm} arm...\n", level="STEP")
         # TODO: pass through other parameters to correct_haplotypes
-        corrected_bafs_arm, _ = correct_haplotypes(bafs_arm)
+        corrected_bafs_arm, _ = correct_haplotypes(
+            bafs_arm,
+            chromosome=chromosome,
+            chrom_arm=chrom_arm,
+        )
 
         sp.log(
             msg=f"{len(bb_arm)}, {len(bb_arm.SAMPLE.unique())}, \
