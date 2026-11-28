@@ -2,7 +2,6 @@ from dataclasses import dataclass
 from multiprocessing import get_context
 from concurrent.futures import ProcessPoolExecutor, as_completed
 import os
-import subprocess
 import traceback
 from typing import LiteralString
 
@@ -417,15 +416,6 @@ def merge_data(bins, dfs, bafs, sample_names, chromosome):
             "NORMAL_READS",
         ],
     )
-
-
-def get_chr_end(stem, chromosome):
-    fname = os.path.join(stem, chromosome + ".thresholds.gz")
-    zcat = subprocess.Popen(("zcat", fname), stdout=subprocess.PIPE)
-    tail = subprocess.Popen(("tail", "-1"), stdin=zcat.stdout, stdout=subprocess.PIPE)
-    last_start = int(tail.stdout.read().decode("utf-8").strip())
-
-    return last_start
 
 
 def backtrack(bp):
