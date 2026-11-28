@@ -30,7 +30,6 @@ class AdaptiveBinner:
         self.snp_counts_df = snp_counts_df.sort_index(ascending=True)
 
     def bin_p_arm(self):
-        # sp.log(msg=f"Binning p arm of chromosome {self.chromosome}\n", level="INFO")
         snp_counts_df = self.snp_counts_df
         total_counts = self.total_counts
         all_thresholds = self.complete_thresholds
@@ -40,13 +39,7 @@ class AdaptiveBinner:
 
         lil_checky_check = snp_counts_df.index.searchsorted(self.centromere_start, side="right")
 
-        # if len(np.where(positions <= centromere_start)[0]) > 0:
-        #     pass
         if lil_checky_check > 0:
-            # last_snp_before_centromere = positions[np.where(positions < centromere_start)[0][-1]]
-            # last_threshold_before_centromere = all_thresholds[
-            #     np.where(all_thresholds > last_snp_before_centromere)[0][0]
-            # ]
             last_snp_before_centromere_idx = snp_counts_df.index.searchsorted(self.centromere_start, side="left")-1
             last_snp_before_centromere = snp_counts_df.index[last_snp_before_centromere_idx]
 
@@ -145,7 +138,7 @@ class AdaptiveBinner:
         odd_index = np.array([i * 2 + 1 for i in range(int(n_samples))], dtype=np.int8)
 
         bin_total = np.zeros(n_samples)
-        bin_snp = np.zeros(n_samples - 1)
+        bin_snp = np.zeros(n_samples - 1, dtype=np.uint64)
 
         starts = []
         ends = []
@@ -177,7 +170,7 @@ class AdaptiveBinner:
 
                 # and start a new one
                 bin_total = np.zeros(n_samples)
-                bin_snp = np.zeros(n_samples - 1)
+                bin_snp = np.zeros(n_samples - 1, dtype=np.uint64)
                 my_start = ends[-1] + 1
 
         # handle the case of 1 bin
