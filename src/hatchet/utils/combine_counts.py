@@ -1072,9 +1072,6 @@ def run_chromosome(
 
         complete_thresholds, total_counts = load_chrom_reads_arrays_from_disk(arraystem, chromosome)
 
-        # reads_df = pd.DataFrame(data=total_counts, index=complete_thresholds)
-        # reads_df = reads_df.sort_index()
-
         # TODO: identify whether XX or XY, and only avoid SNPs/BAFs for XY
         if xy:
             sp.log(
@@ -1083,25 +1080,14 @@ def run_chromosome(
             )
             min_snp_reads = 0
 
-            # TODO: do this procedure only for XY individuals
-            ### construct dummy SNP positions and all-0 snpcounts array for binning
-            before_centromere = complete_thresholds[complete_thresholds <= centromere_start]
-            after_centromere = complete_thresholds[complete_thresholds >= centromere_end]
-            positions_p = np.mean(
-                np.vstack([before_centromere[:-1], before_centromere[1:]]),
-                axis=0,
-            ).astype(np.uint64)
-            positions_q = np.mean(
-                np.vstack([after_centromere[:-1], after_centromere[1:]]),
-                axis=0,
-            ).astype(np.uint64)
-            positions = np.concatenate([positions_p, positions_q])
-            snp_counts = np.zeros((len(positions), len(all_names) - 1), dtype=np.int8)
-            snpsv = None
+            positions, snp_counts, snpsv = build_sex_chromosome_dummy_snp_tables(
+                all_names,
+                centromere_end,
+                centromere_start,
+                complete_thresholds,
+            )
 
         else:
-            # sp.log(msg=f"Reading SNPs file for chromosome {chromosome}\n", level = "INFO")
-            # Load SNP positions and counts for this chromosome
             positions, snp_counts, snpsv = read_snps(baffile, chromosome, all_names, phasefile=phasefile)
 
         bin_builder = AdaptiveBinner(
@@ -1159,8 +1145,6 @@ def run_chromosome(
 
         bb = pd.concat([bb_p, bb_q])
         bb.to_csv(outfile, index=False, sep="\t")
-        # np.savetxt(outfile + '.totalcounts', total_counts)
-        # np.savetxt(outfile + '.thresholds', complete_thresholds)
 
         sp.log(msg=f"Done chromosome {chromosome}\n", level="INFO")
     except Exception as e:
@@ -1170,8 +1154,42 @@ def run_chromosome(
         raise e
 
 
+def build_sex_chromosome_dummy_snp_tables(
+    all_names,
+    centromere_end,
+    centromere_start,
+    complete_thresholds,
+):
+    # TODO: do this procedure only for XY individuals
+    ### construct dummy SNP positions and all-0 snpcounts array for binning
+    before_centromere = complete_thresholds[complete_thresholds <= centromere_start]
+    after_centromere = complete_thresholds[complete_thresholds >= centromere_end]
+    positions_p = np.mean(
+        np.vstack([before_centromere[:-1], before_centromere[1:]]),
+        axis=0,
+    ).astype(np.uint64)
+    positions_q = np.mean(
+        np.vstack([after_centromere[:-1], after_centromere[1:]]),
+        axis=0,
+    ).astype(np.uint64)
+    positions = np.concatenate([positions_p, positions_q])
+    snp_counts = np.zeros((len(positions), len(all_names) - 1), dtype=np.int8)
+    snpsv = None
+    return positions, snp_counts, snpsv
+
+
 def infer_arm_baf(
-    all_names, arm_bins, blocksize, chromosome, max_snps_per_block, min_snp_reads, multisample, snpsv, test_alpha, xy, chrom_arm,
+    all_names,
+    arm_bins,
+    blocksize,
+    chromosome,
+    max_snps_per_block,
+    min_snp_reads,
+    multisample,
+    snpsv,
+    test_alpha,
+    xy,
+    chrom_arm,
 ):
     bin_starts = arm_bins[0]
     bin_ends = arm_bins[1]
