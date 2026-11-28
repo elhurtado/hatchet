@@ -101,17 +101,7 @@ def main(args=None):
 
     outfile = combine_counts_args.outfile
 
-    sp.log(
-        msg="# Merging per-chromosome bb files and correcting read counts\n",
-        level="STEP",
-    )
-    # merge all BB files together to get the one remaining BB file
-
-    bbs = [pd.read_table(bb, dtype={"#CHR": str}) for bb in outfiles]
-    big_bb = pd.concat(bbs)
-    big_bb = big_bb.sort_values(by=["#CHR", "START", "SAMPLE"])
-
-    big_bb["CORRECTED_READS"] = np.NAN
+    big_bb = merge_processed_chrom_bb_tables(outfiles)
 
     # For each sample, correct read counts to account for differences in coverage (as in HATCHet)
     # (i.e., multiply read counts by total-reads-normal/total-reads-sample)
@@ -155,10 +145,37 @@ def main(args=None):
     big_bb.END = big_bb.END + 1
     big_bb.to_csv(outfile + ".withXY", index=False, sep="\t")
 
-    # Remove intermediate BB files
-    [os.remove(f) for f in outfiles]
+    delete_intermediate_BB_files(outfiles)
 
     sp.log(msg="# Done\n", level="STEP")
+
+
+def delete_intermediate_BB_files(outfiles):
+    sp.log(
+        msg="# Deleting intermediate chromosomal BB files:\n",
+        level="STEP",
+    )
+    # [os.remove(f) for f in outfiles]
+    for chrom_out_file in outfiles:
+        sp.log(
+            msg=f"\t- {chrom_out_file}\n",
+            level="INFO",
+        )
+        os.remove(chrom_out_file)
+
+
+def merge_processed_chrom_bb_tables(outfiles):
+    sp.log(
+        msg="# Merging per-chromosome bb files and correcting read counts\n",
+        level="STEP",
+    )
+
+    bbs = [pd.read_table(bb, dtype={"#CHR": "string"}) for bb in outfiles]
+    big_bb = pd.concat(bbs)
+    big_bb = big_bb.sort_values(by=["#CHR", "START", "SAMPLE"], ignore_index=True)
+
+    big_bb["CORRECTED_READS"] = np.nan
+    return big_bb
 
 
 class ReaderOfSNPs:
