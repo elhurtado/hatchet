@@ -677,39 +677,20 @@ def run_chromosome(
         bins_q = bin_builder.bin_q_arm()
         del bin_builder
 
-        if bins_p is None:
-            bb_p = None
-        else:
-            bb_p = infer_arm_baf(
-                all_names,
-                bins_p,
-                blocksize,
-                chromosome,
-                max_snps_per_block,
-                min_snp_reads,
-                multisample,
-                snpsv,
-                test_alpha,
-                xy,
-                "p",
-            )
+        infer_baf_runner = InferBAFRunner(
+            all_names,
+            blocksize,
+            chromosome,
+            max_snps_per_block,
+            min_snp_reads,
+            multisample,
+            snpsv,
+            test_alpha,
+            xy,
+        )
 
-        if bins_q is None:
-            bb_q = None
-        else:
-            bb_q = infer_arm_baf(
-                all_names,
-                bins_q,
-                blocksize,
-                chromosome,
-                max_snps_per_block,
-                min_snp_reads,
-                multisample,
-                snpsv,
-                test_alpha,
-                xy,
-                "q",
-            )
+        bb_p = infer_baf_runner.infer_arm_baf(bins_p, "p")
+        bb_q = infer_baf_runner.infer_arm_baf(bins_q, "q")
 
         if bb_p is None and bb_q is None:
             raise ValueError(sp.error(f"No SNPs found on either arm of chromosome {chromosome}!"))
@@ -797,70 +778,99 @@ def build_sex_chromosome_dummy_snp_tables(
     return positions, snp_counts, snpsv
 
 
-def infer_arm_baf(
-    all_names,
-    arm_bins,
-    blocksize,
-    chromosome,
-    max_snps_per_block,
-    min_snp_reads,
-    multisample,
-    snpsv,
-    test_alpha,
-    xy,
-    chrom_arm,
-):
-    bin_starts = arm_bins[0]
-    bin_ends = arm_bins[1]
-    # Partition SNPs for BAF inference
+class InferBAFRunner:
+    __slots__ = (
+        "_xy",
+        "_test_alpha",
+        "_snpsv",
+        "_multisample",
+        "_min_snp_reads",
+        "_max_snps_per_block",
+        "_all_names",
+        "_blocksize",
+        "_chromosome",
+    )
 
-    # Infer BAF
-    if xy:
-        # TODO: compute BAFs for XX
-        dfs_arm = None
-        bafs_arm = None
-    else:
-        dfs_arm = [snpsv.loc[snpsv["POS"].between(bin_starts[i], bin_ends[i])] for i in range(len(bin_starts))]
+    def __init__(
+        self,
+        all_names,
+        blocksize,
+        chromosome,
+        max_snps_per_block,
+        min_snp_reads,
+        multisample,
+        snpsv,
+        test_alpha,
+        xy,
+    ):
+        self._xy = xy
+        self._test_alpha = test_alpha
+        self._snpsv = snpsv
+        self._multisample = multisample
+        self._min_snp_reads = min_snp_reads
+        self._max_snps_per_block = max_snps_per_block
+        self._all_names = all_names
+        self._blocksize = blocksize
+        self._chromosome = chromosome
 
-        if len(dfs_arm) > 1:
-            for i in range(len(dfs_arm)):
-                assert np.all(
-                    dfs_arm[i].pivot(index="POS", columns="SAMPLE", values="TOTAL").sum(axis=0) >= min_snp_reads
-                ), i
+    def infer_arm_baf(self, arm_bins, chrom_arm: str) -> pd.DataFrame | None:
 
-        bafs_arm = [
-            compute_baf_wrapper(
-                d,
-                blocksize,
-                max_snps_per_block,
-                test_alpha,
-                multisample,
+        if arm_bins is None:
+            return None
+
+        bin_starts = arm_bins[0]
+        bin_ends = arm_bins[1]
+        snpsv = self._snpsv
+        # Partition SNPs for BAF inference
+
+        # Infer BAF
+        if self._xy:
+            # TODO: compute BAFs for XX
+            dfs_arm = None
+            bafs_arm = None
+        else:
+            dfs_arm = [snpsv.loc[snpsv["POS"].between(bin_starts[i], bin_ends[i])] for i in range(len(bin_starts))]
+
+            if len(dfs_arm) > 1:
+                for i in range(len(dfs_arm)):
+                    assert np.all(
+                        dfs_arm[i].pivot(index="POS", columns="SAMPLE", values="TOTAL").sum(axis=0)
+                        >= self._min_snp_reads
+                    ), i
+
+            bafs_arm = [
+                compute_baf_wrapper(
+                    d,
+                    self._blocksize,
+                    self._max_snps_per_block,
+                    self._test_alpha,
+                    self._multisample,
+                )
+                for d in dfs_arm
+            ]
+
+        bb_arm = merge_data(arm_bins, dfs_arm, bafs_arm, self._all_names, self._chromosome)
+
+        bafs_arm = bb_arm.pivot(index=["#CHR", "START"], columns="SAMPLE", values="BAF").to_numpy()
+        if bafs_arm.shape[0] > 2:
+            sp.log(msg=f"Correcting haplotype switches on {self._chromosome} {chrom_arm} arm...\n", level="STEP")
+            # TODO: pass through other parameters to correct_haplotypes
+            corrected_bafs_arm, _ = correct_haplotypes(
+                bafs_arm,
+                chromosome=self._chromosome,
+                chrom_arm=chrom_arm,
             )
-            for d in dfs_arm
-        ]
 
-    bb_arm = merge_data(arm_bins, dfs_arm, bafs_arm, all_names, chromosome)
+            sp.log(
+                msg=f"{len(bb_arm)}, {len(bb_arm.SAMPLE.unique())}, \
+                            {bafs_arm.shape}, {corrected_bafs_arm.shape} {corrected_bafs_arm.flatten().shape}\n",
+                level="DEBUG",
+            )
 
-    bafs_arm = bb_arm.pivot(index=["#CHR", "START"], columns="SAMPLE", values="BAF").to_numpy()
-    if bafs_arm.shape[0] > 2:
-        sp.log(msg=f"Correcting haplotype switches on {chromosome} {chrom_arm} arm...\n", level="STEP")
-        # TODO: pass through other parameters to correct_haplotypes
-        corrected_bafs_arm, _ = correct_haplotypes(
-            bafs_arm,
-            chromosome=chromosome,
-            chrom_arm=chrom_arm,
-        )
-
-        sp.log(
-            msg=f"{len(bb_arm)}, {len(bb_arm.SAMPLE.unique())}, \
-                        {bafs_arm.shape}, {corrected_bafs_arm.shape} {corrected_bafs_arm.flatten().shape}\n",
-            level="DEBUG",
-        )
-
-        # flatten these results out and put them back into the BAF array
-        bb_arm["ORIGINAL_BAF"] = bb_arm.BAF
-        bb_arm["BAF"] = corrected_bafs_arm.flatten()
-    return bb_arm
+            # flatten these results out and put them back into the BAF array
+            bb_arm["ORIGINAL_BAF"] = bb_arm.BAF
+            bb_arm["BAF"] = corrected_bafs_arm.flatten()
+        return bb_arm
 
 
 def load_chrom_reads_arrays_from_disk(arraystem, chromosome):
