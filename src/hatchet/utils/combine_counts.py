@@ -14,7 +14,7 @@ from numpy.typing import NDArray
 
 from hatchet.utils.ArgParsing import parse_combine_counts_args
 import hatchet.utils.Supporting as sp
-from hatchet.utils.adaptive_binner import AdaptiveBinner
+from hatchet.utils.combine_counts_utils.adaptive_binner import AdaptiveBinner
 from hatchet.utils.count_utils import load_centromere_table
 from hatchet.utils.rd_gccorrect import rd_gccorrect
 
