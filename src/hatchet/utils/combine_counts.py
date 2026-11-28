@@ -207,7 +207,7 @@ class ReaderOfSNPs:
         return snpsv
 
     def _validate_snp_counts(self, snp_counts):
-        assert not snp_counts.isna().any(), "SNP file reading failed"
+        assert not snp_counts.isna().to_numpy().any(), "SNP file reading failed"
 
         actual_sample_order = list(snp_counts.columns)
         expected_sample_order = self.all_names
