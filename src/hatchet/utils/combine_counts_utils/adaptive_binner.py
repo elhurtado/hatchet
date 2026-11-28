@@ -5,6 +5,16 @@ from numpy.typing import NDArray
 
 
 class AdaptiveBinner:
+    __slots__ = (
+        "_min_snp_reads",
+        "_min_total_reads",
+        "_chromosome",
+        "_centromere_start",
+        "_centromere_end",
+        "_complete_thresholds",
+        "_total_counts",
+        "_snp_counts_df",
+    )
 
     def __init__(
         self,
@@ -18,29 +28,29 @@ class AdaptiveBinner:
         min_snp_reads: int,
         min_total_reads: int,
     ):
-        self.min_snp_reads = min_snp_reads
-        self.min_total_reads = min_total_reads
-        self.chromosome = chromosome
-        self.centromere_start = centromere_start
-        self.centromere_end = centromere_end
-        self.complete_thresholds = complete_thresholds
-        self.total_counts = total_counts
+        self._min_snp_reads = min_snp_reads
+        self._min_total_reads = min_total_reads
+        self._chromosome = chromosome
+        self._centromere_start = centromere_start
+        self._centromere_end = centromere_end
+        self._complete_thresholds = complete_thresholds
+        self._total_counts = total_counts
 
         snp_counts_df = pd.DataFrame(data=snp_counts, index=positions)
-        self.snp_counts_df = snp_counts_df.sort_index(ascending=True)
+        self._snp_counts_df = snp_counts_df.sort_index(ascending=True)
 
     def bin_p_arm(self):
-        snp_counts_df = self.snp_counts_df
-        total_counts = self.total_counts
-        all_thresholds = self.complete_thresholds
+        snp_counts_df = self._snp_counts_df
+        total_counts = self._total_counts
+        all_thresholds = self._complete_thresholds
         chrom_arm = "p"
 
         self._print_binning_begin_msg(chrom_arm)
 
-        lil_checky_check = snp_counts_df.index.searchsorted(self.centromere_start, side="right")
+        lil_checky_check = snp_counts_df.index.searchsorted(self._centromere_start, side="right")
 
         if lil_checky_check > 0:
-            last_snp_before_centromere_idx = snp_counts_df.index.searchsorted(self.centromere_start, side="left")-1
+            last_snp_before_centromere_idx = snp_counts_df.index.searchsorted(self._centromere_start, side="left") - 1
             last_snp_before_centromere = snp_counts_df.index[last_snp_before_centromere_idx]
 
             last_threshold_before_centromere_idx = all_thresholds.searchsorted(last_snp_before_centromere, side="right")
@@ -66,24 +76,26 @@ class AdaptiveBinner:
             return None
 
     def _print_no_snps_msg(self, chrom_arm):
-        sp.log(msg=f"No SNPs found in {chrom_arm} arm for {self.chromosome}\n", level="INFO")
+        sp.log(msg=f"No SNPs found in {chrom_arm} arm for {self._chromosome}\n", level="INFO")
 
     def bin_q_arm(self):
-        snp_counts_df = self.snp_counts_df
-        total_counts = self.total_counts
-        all_thresholds = self.complete_thresholds
+        snp_counts_df = self._snp_counts_df
+        total_counts = self._total_counts
+        all_thresholds = self._complete_thresholds
 
         chrom_arm = "q"
 
         self._print_binning_begin_msg(chrom_arm)
 
-        lil_checky_check = (snp_counts_df.index.to_numpy() >= self.centromere_end).any()
+        lil_checky_check = (snp_counts_df.index.to_numpy() >= self._centromere_end).any()
 
         if lil_checky_check:
-            first_snp_after_centromere_idx = snp_counts_df.index.searchsorted(self.centromere_end, side="right")
+            first_snp_after_centromere_idx = snp_counts_df.index.searchsorted(self._centromere_end, side="right")
             first_snp_after_centromere = snp_counts_df.index[first_snp_after_centromere_idx]
 
-            first_threshold_after_centromere_idx = all_thresholds.searchsorted(first_snp_after_centromere, side="left")-1
+            first_threshold_after_centromere_idx = (
+                all_thresholds.searchsorted(first_snp_after_centromere, side="left") - 1
+            )
             first_threshold_after_centromere = all_thresholds[first_threshold_after_centromere_idx]
 
             sub_snp_counts_df = snp_counts_df.iloc[first_snp_after_centromere_idx:]
@@ -104,7 +116,7 @@ class AdaptiveBinner:
             return None
 
     def _print_binning_begin_msg(self, chrom_arm):
-        sp.log(msg=f"Binning {chrom_arm} arm of chromosome {self.chromosome}\n", level="INFO")
+        sp.log(msg=f"Binning {chrom_arm} arm of chromosome {self._chromosome}\n", level="INFO")
 
     def _adaptive_bins_arm(
         self,
@@ -127,8 +139,8 @@ class AdaptiveBinner:
                 positions in <d> samples, indexed by SNP 1-based genomic position
         """
 
-        min_snp_reads = self.min_snp_reads
-        min_total_reads = self.min_total_reads
+        min_snp_reads = self._min_snp_reads
+        min_total_reads = self._min_total_reads
 
         n_samples = int(total_counts.shape[1] / 2)
 
@@ -176,7 +188,7 @@ class AdaptiveBinner:
         # handle the case of 1 bin
         if len(ends) == 0:
             sp.log(
-                msg=f"WARNING: found only 1 bin in {self.chromosome} {chrom_arm} arm, may not meet MSR and MTR\t",
+                msg=f"WARNING: found only 1 bin in {self._chromosome} {chrom_arm} arm, may not meet MSR and MTR\t",
                 level="WARN",
             )
             assert len(starts) == 0
