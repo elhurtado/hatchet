@@ -37,6 +37,7 @@ class CombineCountsArgs:
     test_alpha: float
     multisample: bool
     ref_version: str
+    use_classic_phase_filter: bool
 
 
 def main(args=None):
@@ -104,6 +105,7 @@ class PoolLauncher:
                     args.blocksize,
                     args.max_snps_per_block,
                     args.test_alpha,
+                    args.use_classic_phase_filter,
                 )
                 for chrom in args.chromosomes
             }
@@ -189,15 +191,27 @@ def merge_processed_chrom_bb_tables(outfiles) -> pd.DataFrame:
 
 
 class ReaderOfSNPs:
-    __slots__ = "all_names", "baf_file", "curr_chromosome", "phasefile"
+    __slots__ = "all_names", "baf_file", "curr_chromosome", "phasefile", "use_og_hatchet_filter"
 
     def __init__(
-        self, baf_file: str, curr_chromosome: str, all_names: list[str | LiteralString], phasefile: str | None = None
+        self,
+        baf_file: str,
+        curr_chromosome: str,
+        all_names: list[str | LiteralString],
+        use_og_hatchet_filter=False,
+        phasefile: str | None = None,
     ):
         self.all_names = all_names[1:]
         self.baf_file = baf_file
         self.curr_chromosome = curr_chromosome
         self.phasefile = phasefile
+        self.use_og_hatchet_filter: bool = use_og_hatchet_filter
+
+        if self.use_og_hatchet_filter:
+            sp.log(
+                msg="NOTE: Classic SNP-phase filter is enabled, SNPs may include unphased SNPs, updated filter keeps only phased SNPs -- consider using it (ಠ_ಠ)\n",
+                level="INFO",
+            )
 
     def read_those_SNPs(self) -> tuple[NDArray, NDArray, pd.DataFrame]:
 
@@ -206,8 +220,11 @@ class ReaderOfSNPs:
         if self.phasefile is not None:
             snpsv = self._keep_only_phased_SNPs(snpsv)
 
-        snpsv = self._filter_SNPs_if_not_present_in_all_samples(snpsv)
-        snp_counts = snpsv.pivot(index="POS", columns="SAMPLE", values="TOTAL")
+        if self.use_og_hatchet_filter:
+            snpsv, snp_counts = self._og_hatchet_filter(snpsv)
+        else:
+            snpsv = self._filter_SNPs_if_not_present_in_all_samples(snpsv)
+            snp_counts = snpsv.pivot(index="POS", columns="SAMPLE", values="TOTAL")
 
         self._validate_snp_counts(snp_counts)
 
@@ -226,9 +243,19 @@ class ReaderOfSNPs:
         snpsv = snpsv.loc[group_transform == num_samples]
         return snpsv
 
+    def _og_hatchet_filter(self, snpsv) -> tuple[pd.DataFrame, pd.DataFrame]:
+        snp_counts = snpsv.pivot(index="POS", columns="SAMPLE", values="TOTAL")
+        missing_pos = snp_counts.isna().any(axis=1)
+        snp_counts = snp_counts.dropna(axis=0)
+        snpsv = snpsv.loc[~snpsv["POS"].isin(missing_pos[missing_pos].index)]
+        return snpsv, snp_counts
+
     def _keep_only_phased_SNPs(self, snpsv) -> pd.DataFrame:
         phases = self._build_phase_table()
-        snpsv = pd.merge(snpsv, phases, on=["CHR", "POS"], how="inner")
+        how_merge = "inner"
+        if self.use_og_hatchet_filter:
+            how_merge = "left"
+        snpsv = pd.merge(snpsv, phases, on=["CHR", "POS"], how=how_merge)
         return snpsv
 
     def _validate_snp_counts(self, snp_counts):
@@ -240,10 +267,6 @@ class ReaderOfSNPs:
         assert np.array_equal(
             expected_sample_order, actual_sample_order
         ), f"{expected_sample_order} vs. {actual_sample_order}"
-
-        # assert np.array_equal(
-        #     self.all_names, list(snp_counts.columns)
-        # ), f"{self.all_names} vs. {list(snp_counts.columns)}"  # make sure that sample order is the same
 
     def load_snp_allele_counts(self) -> pd.DataFrame:
 
@@ -294,7 +317,7 @@ class ReaderOfSNPs:
     ) -> pd.DataFrame:
 
         if self.phasefile is None:
-            raise ValueError("Naughty lil' coder, this (phase) file doesn't exist! (╯°□°)╯︵ ┻━┻")
+            raise ValueError(" Naughty lil' coder, this (phase) file doesn't exist! (╯°□°)╯︵ ┻━┻\n")
 
         phases = pd.read_table(
             self.phasefile,
@@ -353,11 +376,13 @@ class ReaderOfSNPs:
         return phases
 
 
-def read_snps(baf_file, curr_chromosome, all_names, phasefile=None):
+def read_snps(baf_file, curr_chromosome, all_names, use_classic_phase_filter: bool, phasefile=None):
     """
     Read and validate SNP data for this patient (TSV table output from HATCHet deBAF.py).
     """
-    snp_reader = ReaderOfSNPs(baf_file, curr_chromosome, all_names, phasefile)
+    snp_reader = ReaderOfSNPs(
+        baf_file, curr_chromosome, all_names, phasefile=phasefile, use_og_hatchet_filter=use_classic_phase_filter
+    )
     return snp_reader.read_those_SNPs()
 
 
@@ -657,6 +682,7 @@ def run_chromosome(
     blocksize,
     max_snps_per_block,
     test_alpha,
+    use_classic_phase_filter: bool,
 ) -> str:
     """
     Perform adaptive binning and infer BAFs to produce a HATCHet BB file for a single chromosome.
@@ -681,6 +707,7 @@ def run_chromosome(
             min_total_reads,
             phasefile,
             xy,
+            use_classic_phase_filter,
         )
 
         bins_p = bin_builder.bin_p_arm()
@@ -729,6 +756,7 @@ def parse_chrom_input_init_bin_builder(
     min_total_reads,
     phasefile,
     xy,
+    use_classic_phase_filter: bool,
 ) -> tuple[AdaptiveBinner, int, pd.DataFrame | None]:
     complete_thresholds, total_counts = load_chrom_reads_arrays_from_disk(arraystem, chromosome)
 
@@ -748,7 +776,13 @@ def parse_chrom_input_init_bin_builder(
         )
 
     else:
-        positions, snp_counts, snpsv = read_snps(baffile, chromosome, all_names, phasefile=phasefile)
+        positions, snp_counts, snpsv = read_snps(
+            baffile,
+            chromosome,
+            all_names,
+            use_classic_phase_filter,
+            phasefile=phasefile,
+        )
 
     bin_builder = AdaptiveBinner(
         positions,

@@ -143,6 +143,7 @@ def test_combine_counts_phasing(_, output_folder):
             config.paths.reference,
             "-p",
             os.path.join(this_dir, "data", "vw", "phase", "phased.vcf.gz"),
+            "--use-classic-phase-filter",
         ]
     )
 
