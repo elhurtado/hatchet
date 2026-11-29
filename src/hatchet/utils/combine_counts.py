@@ -841,19 +841,20 @@ class InferBAFRunner:
         "_all_names",
         "_blocksize",
         "_chromosome",
+        "_compute_baf_fxn"
     )
 
     def __init__(
         self,
-        all_names,
-        blocksize,
-        chromosome,
-        max_snps_per_block,
-        min_snp_reads,
-        multisample,
-        snpsv,
-        test_alpha,
-        xy,
+        all_names: list[str],
+        blocksize: int,
+        chromosome: str,
+        max_snps_per_block: int,
+        min_snp_reads: int,
+        multisample: bool,
+        snpsv: pd.DataFrame | None,
+        test_alpha: float,
+        xy: bool,
     ):
         self._xy = xy
         self._test_alpha = test_alpha
@@ -865,6 +866,11 @@ class InferBAFRunner:
         self._blocksize = blocksize
         self._chromosome = chromosome
 
+        if multisample:
+            self._compute_baf_fxn = compute_baf_task_multi
+        else:
+            self._compute_baf_fxn = compute_baf_task_single
+
     def infer_arm_baf(self, arm_bins, chrom_arm: str) -> pd.DataFrame | None:
 
         if arm_bins is None:
@@ -874,6 +880,11 @@ class InferBAFRunner:
         bin_ends = arm_bins[1]
         snpsv = self._snpsv
         # Partition SNPs for BAF inference
+
+        sp.log(
+            msg=f"Computing BAF for {self._chromosome} {chrom_arm} arm\n",
+            level="INFO",
+        )
 
         # Infer BAF
         if self._xy:
@@ -891,12 +902,11 @@ class InferBAFRunner:
                     ), i
 
             bafs_arm = [
-                compute_baf_wrapper(
+                self._compute_baf_fxn(
                     d,
                     self._blocksize,
                     self._max_snps_per_block,
                     self._test_alpha,
-                    self._multisample,
                 )
                 for d in dfs_arm
             ]
