@@ -82,15 +82,36 @@ class PoolLauncher:
 
     def launch_that_pool(self):
         args = self._args
+
+        if self._n_workers == 1:
+            processed_out_files = [run_chromosome(*self._get_args_tuple(chrom)) for chrom in args.chromosomes]
+        else:
+            processed_out_files = []
+            with ProcessPoolExecutor(max_workers=self._n_workers, mp_context=get_context("spawn")) as pool:
+                pool_results = {
+                    pool.submit(
+                        run_chromosome,
+                        *self._get_args_tuple(chrom)
+                    )
+                    for chrom in args.chromosomes
+                }
+
+                for future in as_completed(pool_results):
+                    exception = future.exception()
+
+                    if exception is not None:
+                        raise exception
+
+                    processed_out_files.append(future.result())
+                    pool_results.remove(future)
+                    del future
+        return processed_out_files
+
+    def _get_args_tuple(self, chrom):
+        args = self._args
         chr2centro = self._chr2centro
 
-        processed_out_files = []
-
-        with ProcessPoolExecutor(max_workers=self._n_workers, mp_context=get_context("spawn")) as pool:
-            pool_results = {
-                pool.submit(
-                    run_chromosome,
-                    args.baffile,
+        args_tuple = (args.baffile,
                     args.sample_names,
                     chrom,
                     f"{args.outfile}.{chrom}",
@@ -105,21 +126,8 @@ class PoolLauncher:
                     args.blocksize,
                     args.max_snps_per_block,
                     args.test_alpha,
-                    args.use_classic_phase_filter,
-                )
-                for chrom in args.chromosomes
-            }
-
-            for future in as_completed(pool_results):
-                exception = future.exception()
-
-                if exception is not None:
-                    raise exception
-
-                processed_out_files.append(future.result())
-                pool_results.remove(future)
-                del future
-        return processed_out_files
+                    args.use_classic_phase_filter,)
+        return args_tuple
 
 
 def perform_GC_correction_on_autosomes(big_bb, combine_counts_args):
