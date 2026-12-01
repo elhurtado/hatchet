@@ -1,7 +1,7 @@
 import numpy as np
 import pandas as pd
 from scipy.stats import norm
-from line_profiler import profile
+from numpy.typing import NDArray
 
 
 def merge_phasing(_, all_phase_data):
@@ -69,89 +69,144 @@ def binom_prop_test(alt1, ref1, flip1, alt2, ref2, flip2, alpha=0.1):
         return 2 * norm.cdf(z) < alpha
 
 
+class BinomPropTester:
+    __slots__ = (
+        "alpha",
+        "original_df",
+        "orig_cols",
+        "res_col_label",
+        "x_label",
+        "n_label",
+        "p_label",
+        "flip_label",
+        "orig_cols_to_keep",
+        "df_shift",
+        "df",
+    )
+
+    def __init__(self, df_orig: pd.DataFrame, alpha: float | int):
+        self.alpha = alpha
+        self.original_df = df_orig
+        self.orig_cols = df_orig.columns.tolist()
+        self.res_col_label = "should_not_merge_with_next"
+        self.x_label = "x"
+        self.n_label = "n"
+        self.p_label = "p"
+        self.flip_label = "FLIP"
+        self.orig_cols_to_keep = ["POS", self.flip_label]
+
+        self._compute_unshifted_x_n_p_columns()
+
+        self.df_shift = self._build_shifted_df()
+        self.df = self._build_subset_unshifted_df()
+
+    def binom_prop_test(self):
+        df = self.df
+        z_label = "z"
+        z_cdf_label = "z_cdf"
+        z_check_label = "z_check"
+        res_col_label = self.res_col_label
+
+        z = self._compute_z()
+
+        df[z_label] = z
+        df[z_cdf_label] = norm.cdf(z)
+        z_gt_zero_indices = df[z_label] > 0
+        df[z_check_label] = 0.0
+
+        pre_z_gt_zero = 1 - df[z_cdf_label].loc[z_gt_zero_indices].to_numpy()
+        pre_z_gt_zero *= 2
+        df.loc[z_gt_zero_indices, z_check_label] = pre_z_gt_zero
+        df.loc[~z_gt_zero_indices, z_check_label] = 2 * df[z_cdf_label].loc[~z_gt_zero_indices].to_numpy()
+
+        df[res_col_label] = df[z_check_label] < self.alpha
+        df.loc[(df[self.flip_label].isna()) | (self.df_shift[self.flip_label].isna()), res_col_label] = True
+        df = df[[*self.orig_cols_to_keep, res_col_label]]
+
+        ret_df = pd.merge(self.original_df[self.orig_cols], df, how="left")
+        ret_df[res_col_label] = ret_df[res_col_label].fillna(False)
+        return ret_df
+
+    def _compute_unshifted_x_n_p_columns(self):
+        df = self.original_df
+        x_label = self.x_label
+        n_label = self.n_label
+        alt_col = "ALT"
+        ref_col = "REF"
+
+        df[x_label] = df[alt_col]
+        df.loc[df[self.flip_label] > 0, x_label] = df[ref_col]
+        df[n_label] = (df[alt_col] + df[ref_col]).clip(lower=1)
+        df[self.p_label] = df[x_label] / df[n_label]
+
+    def _build_shifted_df(self) -> pd.DataFrame:
+        cols_to_shift = self._get_cols_to_shift_list()
+        df_shift = self.original_df[cols_to_shift].shift(-1)
+        df_shift = df_shift.iloc[:-1]
+        return df_shift
+
+    def _get_cols_to_shift_list(self):
+        cols_to_shift = [self.flip_label, self.x_label, self.n_label, self.p_label]
+        return cols_to_shift
+
+    def _build_subset_unshifted_df(self) -> pd.DataFrame:
+        cols_to_shift = self._get_cols_to_shift_list()
+        shifted_merge_cols = self.orig_cols_to_keep + cols_to_shift[1:]
+        df = self.original_df[shifted_merge_cols]
+        df = df.iloc[:-1]
+        return df
+
+    def _compute_z(self):
+        # (df[p_label].to_numpy() - df[p2].to_numpy()) / denom
+        z_denominator = self._compute_z_denominator()
+
+        p1 = self.df[self.p_label].to_numpy()
+        p2 = self.df_shift[self.p_label].to_numpy()
+
+        z = p1 - p2
+        z /= z_denominator
+        return z
+
+    def _compute_z_denominator(self):
+        # z_denominator = np.sqrt(p * (1 - p) * (1 / n1 + 1 / n2))
+        p = self._compute_p()
+        n1 = self.df[self.n_label].to_numpy()
+        n2 = self.df_shift[self.n_label].to_numpy()
+
+        one_minus_p = 1 - p
+        z_denominator = np.multiply(p, one_minus_p, out=p)
+
+        z_denominator_t2 = 1 / n1
+        z_denominator_t2 += 1 / n2
+
+        z_denominator *= z_denominator_t2
+        z_denominator = np.sqrt(z_denominator, out=z_denominator)
+
+        return z_denominator
+
+    def _compute_p(self):
+        x1 = self.df[self.x_label].to_numpy()
+        x2 = self.df_shift[self.x_label].to_numpy()
+        n1 = self.df[self.n_label].to_numpy()
+        n2 = self.df_shift[self.n_label].to_numpy()
+
+        p_numerator = x1 + x2
+        p_denominator = n1 + n2
+
+        # p = p_numerator / p_denominator
+        p = np.divide(p_numerator, p_denominator, out=p_numerator)
+        p = p.clip(min=0.001, max=0.999, out=p)
+
+        return p
+
+
 def binom_prop_test_vectorised(df_orig: pd.DataFrame, alpha=0.1):
-    """
-    Returns True if there is sufficient evidence that SNPs 1 and 2 should not be merged, False otherwise.
-    """
-
-    flip_1 = "FLIP"
-    flip_2 = "next_FLIP"
-    alt_1 = "ALT"
-    ref_1 = "REF"
-    x1 = "x"
-    x2 = "next_x"
-    n1 = "n"
-    n2 = "next_n"
-    p1 = "pre_p"
-    p2 = "next_pre_p"
-    z_label = "z"
-    z_cdf_label = "z_cdf"
-    res_col_label = "should_not_merge_with_next"
-
-    df = df_orig
-    orig_cols = df_orig.columns.tolist()
-
-    df[x1] = df[alt_1]
-    df.loc[df[flip_1] > 0, x1] = df[ref_1]
-    df[n1] = (df[alt_1] + df[ref_1]).clip(lower=1)
-    df[p1] = df[x1] / df[n1]
-
-    orig_cols_to_keep = ["POS", flip_1]
-    cols_to_shift = [flip_1, x1, n1, p1]
-    shifted_merge_cols = orig_cols_to_keep + cols_to_shift[1:]
-
-    df = pd.concat([df[shifted_merge_cols], df[cols_to_shift].shift(-1).add_prefix("next_")], axis=1)
-    df: pd.DataFrame = df.iloc[:-1]
-
-    # TODO: this doesn't exactly replicate original, but I think it was the intent
-    p = df[x1].to_numpy() + df[x2].to_numpy()
-    p /= (df[n1].to_numpy() + df[n2].to_numpy())
-
-    p = p.clip(min=0.001, max=0.999, out=p)
-    # p = ((df[x1] + df[x2]) / (df[n1] + df[n2])).clip(lower=0.001, upper=0.999).to_numpy(copy=True)
-    p_minus_1 = 1 - p
-    p *= p_minus_1
-    #
-    t3 = 1 / df[n1].to_numpy()
-    t3 += 1 / df[n2].to_numpy()
-    #
-    p *= t3
-
-    # denom = np.sqrt(p * (1 - p) * (1 / df[n1].to_numpy() + 1 / df[n2].to_numpy()))
-
-    denom = np.sqrt(p)
-
-    z = (df[p1].to_numpy() - df[p2].to_numpy()) / denom
-
-    df[z_label] = z
-
-    # z_cdf = norm.cdf(z)
-
-    df[z_cdf_label] = norm.cdf(z)
-
-    z_gt_zero_indices = df[z_label] > 0
-    df["z_check"] = 0.0
-
-    pre_z_gt_zero = 1 - df[z_cdf_label].loc[z_gt_zero_indices].to_numpy()
-    pre_z_gt_zero *= 2
-
-    # df.loc[z_gt_zero_indices, "z_check"] = 2 * (1 - df[z_cdf_label].loc[z_gt_zero_indices].to_numpy())
-    df.loc[z_gt_zero_indices, "z_check"] = pre_z_gt_zero
-
-    df.loc[~z_gt_zero_indices, "z_check"] = 2 * df[z_cdf_label].loc[~z_gt_zero_indices].to_numpy()
-
-    df[res_col_label] = df["z_check"] < alpha
-
-    df.loc[(df[flip_1].isna()) | (df[flip_2].isna()), res_col_label] = True
-
-    df = df[[*orig_cols_to_keep, res_col_label]]
-
-    ret_df = pd.merge(df_orig[orig_cols], df, how="left")
-    ret_df[res_col_label] = ret_df[res_col_label].fillna(False)
+    binom_prop_tester = BinomPropTester(df_orig, alpha)
+    ret_df = binom_prop_tester.binom_prop_test()
     return ret_df
 
 
-def block_segment3(df: pd.DataFrame, blocksize, max_snps_per_block):
+def block_segment(df: pd.DataFrame, blocksize, max_snps_per_block):
     """
     Given a pandas dataframe containing read counts for a contiguous segment of SNPs,
     collects SNPs into phase blocks of size at most <blocksize> containing at most
@@ -175,7 +230,7 @@ def block_segment3(df: pd.DataFrame, blocksize, max_snps_per_block):
     return np.split(df.index.to_numpy(), splits)
 
 
-def block_segment_batched(df: pd.DataFrame, blocksize:int, max_snps_per_block:int):
+def block_segment_batched(df: pd.DataFrame, blocksize: int, max_snps_per_block: int):
     """
     Given a pandas dataframe containing read counts for a contiguous segment of SNPs,
     collects SNPs into phase blocks of size at most <blocksize> containing at most
@@ -227,7 +282,10 @@ def phase_blocks_sequential(df: pd.DataFrame, blocksize=50e3, max_snps_per_block
 
     if alpha < 1:
 
-        df = binom_prop_test_vectorised(df, alpha=alpha,)
+        df = binom_prop_test_vectorised(
+            df,
+            alpha=alpha,
+        )
 
         no_merge = np.where(df["should_not_merge_with_next"].iloc[:-1])[0]
         nm = np.vstack([no_merge, no_merge + 1])
