@@ -37,6 +37,11 @@ def merge_phasing(_, all_phase_data):
     orphans = orphans.union([a[0] for a in blocks if len(a) == 1])
     blocks = [b for b in blocks if len(b) > 1]
 
+    block_set = {e for block in blocks for e in block}
+
+    orphans = orphans - block_set
+    singletons = singletons - block_set
+
     return blocks, singletons, orphans
 
 
@@ -323,7 +328,7 @@ def phase_blocks_sequential(df: pd.DataFrame, blocksize=50e3, max_snps_per_block
     return blocks, singletons, orphans
 
 
-def collapse_blocks(df, blocks, singletons, orphans, ch):
+def collapse_blocks_old(df, blocks, singletons, orphans, ch):
     ### Construct blocked 1-bed table
     # First, merge blocks for those SNPs that are in the same block
 
@@ -364,3 +369,121 @@ def collapse_blocks(df, blocks, singletons, orphans, ch):
             "#SNPS",
         ],
     ).sort_values(by=["CHR", "START", "SAMPLE"])
+
+def collapse_blocks(df, blocks, singletons: set[int], orphans: set[int], chromosome):
+    ### Construct blocked 1-bed table
+    # First, merge blocks for those SNPs that are in the same block
+
+    singletons_orphans_union = singletons.union(orphans)
+    singletons_orphans_arr = np.array(sorted(singletons_orphans_union))
+
+    col_order = [
+            "CHR",
+            "START",
+            "END",
+            "SAMPLE",
+            "ALT",
+            "REF",
+            "TOTAL",
+            "#SNPS",
+        ]
+
+    rows = []
+    sample_df_list = []
+    flip_mask = df["FLIP"] > 0
+    df["phased_alt"] = df["ALT"]
+    df.loc[flip_mask, "phased_alt"] = df["REF"]
+    df["phased_ref"] = df["REF"]
+    df.loc[flip_mask, "phased_ref"] = df["ALT"]
+
+    # df["phased_alt"] =
+
+    for sample, sample_df in df.groupby("SAMPLE"):
+        i = 0
+        j = 0
+        # sample_df_list = []
+
+        orphans_singletons_df = sample_df.iloc[singletons_orphans_arr]
+        orphans_singletons_df["#SNPS"] = 1
+        orphans_singletons_df["START"] = orphans_singletons_df["POS"]
+        orphans_singletons_df["END"] = orphans_singletons_df["POS"]
+        orphans_singletons_df = orphans_singletons_df[col_order]
+
+        # sample_df_list.append(orphans_singletons_df)
+
+        block_records = []
+        for block in blocks:
+            block_df: pd.DataFrame = sample_df.iloc[block]
+            # df[x_label] = df[alt_col]
+            # df.loc[df[self.flip_label] > 0, x_label] = df[ref_col]
+            # flip_mask = block_df["FLIP"] > 0
+            # block_df["phased_alt"] = block_df["ALT"]
+            # block_df.loc[flip_mask, "phased_alt"] = block_df["REF"]
+            # block_df["phased_ref"] = block_df["REF"]
+            # block_df.loc[flip_mask, "phased_ref"] = block_df["ALT"]
+
+            record = {"CHR": chromosome,
+                      "START": block_df["POS"].min(),
+                      "END": block_df["POS"].max(),
+                      "SAMPLE": sample,
+                      "ALT": block_df["phased_alt"].sum(),
+                      "REF": block_df["phased_ref"].sum(),
+                      "TOTAL": block_df["TOTAL"].sum(),
+                      "#SNPS": len(block_df)}
+            block_records.append(record)
+
+        all_blocks_df = pd.DataFrame(block_records)
+        sample_blocks_df = pd.concat([all_blocks_df, orphans_singletons_df], ignore_index=True)
+        sample_df_list.append(sample_blocks_df)
+
+    ret_df = pd.concat(sample_df_list, ignore_index=True)
+    ret_df = ret_df[col_order]
+    ret_df = ret_df.sort_values(by=["CHR", "START", "SAMPLE"], ignore_index=True)
+    return ret_df
+
+    # block_df_aggr = block_df.aggregate(
+    #     # CHR=("CHR", "first"),
+    #     START=("POS", "min"),
+    #     END=("POS", "max"),
+    #     # SAMPLE=("SAMPLE", "first"),
+    #     nALT=("phased_alt", "sum"),
+    #     nREF=("phased_ref", "sum"),
+    #     nTOTAL=("TOTAL", "sum"),
+    #     SNPS=("POS", "size"),
+    #     # axis="columns",
+    # )
+    # print('d')
+
+    # while i < len(sample_df):
+    #     if i in singletons or i in orphans:
+    #         r = sample_df.iloc[i]
+    #         rows.append([chromosome, r.POS, r.POS, sample, r.ALT, r.REF, r.TOTAL, 1])
+    #         i += 1
+    #     else:
+    #         block = blocks[j]
+    #         assert i in block, (block, i)
+    #         i += len(block)
+    #         j += 1
+    #
+    #         my_snps = sample_df.iloc[block]
+    #         start = my_snps.POS.min()
+    #         end = my_snps.POS.max()
+    #         alt = np.sum(my_snps.FLIP * my_snps.REF + (1 - my_snps.FLIP) * my_snps.ALT).astype(np.uint64)
+    #         ref = np.sum(my_snps.FLIP * my_snps.ALT + (1 - my_snps.FLIP) * my_snps.REF).astype(np.uint64)
+    #         total = np.sum(my_snps.TOTAL)
+    #         n_snps = len(my_snps)
+    #         rows.append([chromosome, start, end, sample, alt, ref, total, n_snps])
+
+    # return pd.DataFrame(
+    #     rows,
+    #     columns=[
+    #         "CHR",
+    #         "START",
+    #         "END",
+    #         "SAMPLE",
+    #         "ALT",
+    #         "REF",
+    #         "TOTAL",
+    #         "#SNPS",
+    #     ],
+    # ).sort_values(by=["CHR", "START", "SAMPLE"])
