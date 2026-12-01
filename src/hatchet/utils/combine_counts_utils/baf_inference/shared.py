@@ -223,6 +223,7 @@ def phase_blocks_sequential(df: pd.DataFrame, blocksize=50e3, max_snps_per_block
 
     # Identify contiguous segments of SNPs with phasing information
     segments = consecutive(np.where(~df.PHASE.isna())[0])
+    orphans = set()
 
     if alpha < 1:
 
@@ -232,7 +233,7 @@ def phase_blocks_sequential(df: pd.DataFrame, blocksize=50e3, max_snps_per_block
         nm = np.vstack([no_merge, no_merge + 1])
 
         new_segments = []
-        orphans = set()
+
         for seg in segments:
             # identify adjacent pairs that violate test (p<alpha) and are both in this segment
             violations = np.all(np.isin(nm, seg), axis=0)
@@ -262,78 +263,6 @@ def phase_blocks_sequential(df: pd.DataFrame, blocksize=50e3, max_snps_per_block
     singletons = set(np.where(df.PHASE.isna())[0])
 
     return blocks, singletons, orphans
-
-
-# def phase_blocks_sequential(df, blocksize=50e3, max_snps_per_block=10, alpha=0):
-#     if len(df) == 0:
-#         return []
-#
-#     """NOTE: this currently only supports single-sample data"""
-#     assert len(df.SAMPLE.unique()) == 1
-#     assert len(df.CHR.unique()) == 1
-#
-#     df = df.copy()
-#     df = df.reset_index(drop=True)
-#
-#     # Identify contiguous segments of SNPs with phasing information
-#     segments = consecutive(np.where(~df.PHASE.isna())[0])
-#
-#     if alpha < 1:
-#         ### Use binomial test to split adjacent SNPs with very different phased BAFs
-#         # (further dividing the segments identified above)
-#         # identify indices of adj SNPs that are significantly different
-#         df_merged = pd.concat([df, df.shift(-1).add_prefix("next_")], axis=1)
-#         # no_merge is the left index of each such pair
-#         no_merge = np.where(
-#             df_merged[:-1].apply(
-#                 lambda x: binom_prop_test(
-#                     x.ALT,
-#                     x.REF,
-#                     x.FLIP,
-#                     x.next_ALT,
-#                     x.next_REF,
-#                     x.next_FLIP,
-#                     alpha=alpha,
-#                 ),
-#                 axis=1,
-#             )
-#         )[0]
-#         # stack the adjacent indices (top is left, bottom is right = left + 1)
-#         nm = np.vstack([no_merge, no_merge + 1])
-#
-#         new_segments = []
-#         orphans = set()
-#         for seg in segments:
-#             # identify adjacent pairs that violate test (p<alpha) and are both in this segment
-#             violations = np.all(np.isin(nm, seg), axis=0)
-#
-#             # map violations to indices in the segment
-#             keys = nm[1, np.nonzero(violations)][0]
-#             to_split = [np.where(seg == k)[0][0] for k in keys]
-#             splitted = np.split(seg, to_split)
-#             orphans = orphans.union([a[0] for a in splitted if len(a) == 1])
-#             new_segments.extend([a for a in splitted if len(a) > 1])
-#
-#         segments = new_segments
-#
-#     blocks = []
-#
-#     for segment in segments:
-#         if len(segment) == 0:
-#             pass
-#         elif len(segment) == 1:
-#             blocks.append(list(segment))
-#         else:
-#             my_df = df.iloc[segment]
-#             ## Run blocking on my_df
-#             my_blocks = block_segment(my_df, blocksize, max_snps_per_block)
-#             mapping = {i: my_df.iloc[i].name for i in range(len(my_df))}
-#             blocks.extend([[mapping[a] for a in b] for b in my_blocks])
-#
-#     blocks = sorted(blocks, key=lambda x: x[0])
-#     singletons = set(np.where(df.PHASE.isna())[0])
-#
-#     return blocks, singletons, orphans
 
 
 def collapse_blocks(df, blocks, singletons, orphans, ch):
