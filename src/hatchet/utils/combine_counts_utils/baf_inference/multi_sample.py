@@ -6,6 +6,7 @@ from hatchet.utils.combine_counts_utils.baf_inference.shared import (
     merge_phasing,
     collapse_blocks,
 )
+from line_profiler import profile
 
 
 def compute_baf_task_multi(bin_snps, blocksize, max_snps_per_block, test_alpha):
@@ -37,25 +38,31 @@ def compute_baf_task_multi(bin_snps, blocksize, max_snps_per_block, test_alpha):
 
         alts = bin_snps.pivot(index="SAMPLE", columns="START", values="ALT").to_numpy()
         refs = bin_snps.pivot(index="SAMPLE", columns="START", values="REF").to_numpy()
-        n_snps = (bin_snps["#SNPS"].sum() / len(bin_snps.SAMPLE.unique())).astype(np.uint32)
+        n_snps = (bin_snps["#SNPS"].sum() / bin_snps.SAMPLE.nunique()).astype(np.uint32)
 
     else:
         alts = bin_snps.pivot(index="SAMPLE", columns="POS", values="ALT").to_numpy()
         refs = bin_snps.pivot(index="SAMPLE", columns="POS", values="REF").to_numpy()
         n_snps = alts.shape[1]
 
-    runs = {b: multisample_em(alts, refs, b) for b in np.arange(0.05, 0.5, 0.05)}
+    start_val = 0.05
+    stop_val = 0.5
+    step_size = 0.05
+    # oldrange = np.arange(start_val, stop_val, step_size)
+    num_steps = int(np.rint((stop_val - start_val) / step_size))
+    new_range = np.linspace(start_val, stop_val, num=num_steps, endpoint=False)
+    runs = {b: multisample_em(alts, refs, b) for b in new_range}
     bafs, phases, ll = max(runs.values(), key=lambda x: x[-1])
 
     # Need hard phasing to assign ref/alt reads to alpha/beta
-    phases = np.round(phases).astype(np.int8)
+    phases = np.rint(phases).astype(np.int8)
 
     # Compose results table
-    for i in range(len(samples)):
-        sample = samples[i]
+    for i, sample in enumerate(samples):
+        # sample = samples[i]
 
         # Check that sample indexing lines up
-        my_snps = bin_snps[bin_snps.SAMPLE == sample]
+        my_snps = bin_snps.loc[bin_snps.SAMPLE == sample]
         assert np.array_equal(my_snps.ALT, alts[i])
         assert np.array_equal(my_snps.REF, refs[i])
 
