@@ -1,12 +1,7 @@
 import numpy as np
 from scipy.special import softmax
 
-from hatchet.utils.combine_counts_utils.baf_inference.shared import (
-    phase_blocks_sequential,
-    merge_phasing,
-    collapse_blocks,
-)
-from line_profiler import profile
+from hatchet.utils.combine_counts_utils.baf_inference.shared import perform_phasing_preproc
 
 
 def compute_baf_task_multi(bin_snps, blocksize, max_snps_per_block, test_alpha):
@@ -21,20 +16,7 @@ def compute_baf_task_multi(bin_snps, blocksize, max_snps_per_block, test_alpha):
 
     phasing = "PHASE" in bin_snps.columns
     if phasing:
-        # TODO: select the highest coverage sample to use for constructing phase blocks?
-        # or maybe use all samples for BAF test?
-        all_phase_data = [
-            phase_blocks_sequential(
-                d,
-                blocksize=blocksize,
-                max_snps_per_block=max_snps_per_block,
-                alpha=test_alpha,
-            )
-            for _, d in bin_snps.groupby("SAMPLE")
-        ]
-        phase_data = merge_phasing(bin_snps, all_phase_data)
-
-        bin_snps = collapse_blocks(bin_snps, *phase_data, bin_snps.iloc[0].CHR)
+        bin_snps = perform_phasing_preproc(bin_snps, blocksize, max_snps_per_block, test_alpha)
 
         alts = bin_snps.pivot(index="SAMPLE", columns="START", values="ALT").to_numpy()
         refs = bin_snps.pivot(index="SAMPLE", columns="START", values="REF").to_numpy()

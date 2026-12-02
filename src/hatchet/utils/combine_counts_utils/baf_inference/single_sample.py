@@ -1,11 +1,7 @@
 import numpy as np
 from scipy.stats import binom
 
-from hatchet.utils.combine_counts_utils.baf_inference.shared import (
-    phase_blocks_sequential,
-    merge_phasing,
-    collapse_blocks,
-)
+from hatchet.utils.combine_counts_utils.baf_inference.shared import perform_phasing_preproc
 
 
 def compute_baf_task_single(bin_snps, blocksize, max_snps_per_block, test_alpha):
@@ -20,28 +16,17 @@ def compute_baf_task_single(bin_snps, blocksize, max_snps_per_block, test_alpha)
 
     phasing = "PHASE" in bin_snps.columns
     if phasing:
-        # TODO: select the highest coverage sample to use for constructing phase blocks?
-        # or maybe use all samples for BAF test?
-        all_phase_data = [
-            phase_blocks_sequential(
-                d,
-                blocksize=blocksize,
-                max_snps_per_block=max_snps_per_block,
-                alpha=test_alpha,
-            )
-            for _, d in bin_snps.groupby("SAMPLE")
-        ]
-        phase_data = merge_phasing(bin_snps, all_phase_data)
+        bin_snps = perform_phasing_preproc(bin_snps, blocksize, max_snps_per_block, test_alpha)
 
     for sample in samples:
         # Compute BAF
-        my_snps = bin_snps[bin_snps.SAMPLE == sample]
-        n_snps = len(my_snps)
+        curr_snps = bin_snps.loc[bin_snps.SAMPLE == sample]
+        n_snps = len(curr_snps)
 
         if phasing:
-            my_snps = collapse_blocks(my_snps, *phase_data, bin_snps.iloc[0].CHR)
+            n_snps = curr_snps["#SNPS"].sum()
 
-        baf, alpha, beta = apply_EM(totals_in=my_snps.TOTAL, alts_in=my_snps.ALT)
+        baf, alpha, beta = apply_EM(totals_in=curr_snps.TOTAL, alts_in=curr_snps.ALT)
 
         cov = np.sum(alpha + beta) / n_snps
 

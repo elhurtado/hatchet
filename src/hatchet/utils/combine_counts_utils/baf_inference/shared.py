@@ -384,3 +384,20 @@ def collapse_blocks(df, blocks, singletons: set[int], orphans: set[int], chromos
     ret_df = ret_df.sort_values(by=["CHR", "START", "SAMPLE"], ignore_index=True)
     return ret_df
 
+
+def perform_phasing_preproc(bin_snps, blocksize, max_snps_per_block, test_alpha):
+    # TODO: select the highest coverage sample to use for constructing phase blocks?
+    # or maybe use all samples for BAF test?
+    all_phase_data = [
+        phase_blocks_sequential(
+            d,
+            blocksize=blocksize,
+            max_snps_per_block=max_snps_per_block,
+            alpha=test_alpha,
+        )
+        for _, d in bin_snps.groupby("SAMPLE")
+    ]
+    phase_data = merge_phasing(bin_snps, all_phase_data)
+
+    bin_snps = collapse_blocks(bin_snps, *phase_data, bin_snps.iloc[0].CHR)
+    return bin_snps
