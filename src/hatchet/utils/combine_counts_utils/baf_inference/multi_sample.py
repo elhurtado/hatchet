@@ -23,12 +23,20 @@ def compute_baf_task_multi(bin_snps, blocksize, max_snps_per_block, test_alpha):
         # n_snpsold = (bin_snps["#SNPS"].sum() / bin_snps.SAMPLE.nunique()).astype(np.uint32)
         n_snps = bin_snps.loc[bin_snps["SAMPLE"] == samples[0], "#SNPS"].sum()
 
+        base_phase_table = bin_snps[["CHR", "START", "END", "#SNPS"]].drop_duplicates(ignore_index=True)
+
     else:
         alts = bin_snps.pivot(index="SAMPLE", columns="POS", values="ALT").to_numpy()
         refs = bin_snps.pivot(index="SAMPLE", columns="POS", values="REF").to_numpy()
         n_snps = alts.shape[1]
 
-    bafs, phases = _run_phasing_inference(alts, refs)
+        base_phase_table = bin_snps[["CHR", "POS"]].drop_duplicates(ignore_index=True)
+
+    bafs, phases, raw_phases = _run_phasing_inference(alts, refs)
+
+    base_phase_table = build_phase_table(base_phase_table, phases, raw_phases)
+
+    print(base_phase_table)
 
     # Compose results table
     for i, sample in enumerate(samples):
@@ -48,6 +56,18 @@ def compute_baf_task_multi(bin_snps, blocksize, max_snps_per_block, test_alpha):
     return result
 
 
+def build_phase_table(base_phase_table, phases, raw_phases):
+    base_phase_table["haplotype_0_phase"] = phases
+    base_phase_table["haplotype_1_phase"] = 1 - phases
+    base_phase_table["haplotype_0_raw_phase_val"] = raw_phases
+    base_phase_table["haplotype_1_raw_phase_val"] = 1 - raw_phases
+    base_phase_table["haplotype_0_allele"] = "REF"
+    base_phase_table.loc[base_phase_table["haplotype_0_phase"] == 1, "haplotype_0_allele"] = "ALT"
+    base_phase_table["haplotype_1_allele"] = "ALT"
+    base_phase_table.loc[base_phase_table["haplotype_0_phase"] == 1, "haplotype_1_allele"] = "REF"
+    return base_phase_table
+
+
 def _run_phasing_inference(alts, refs):
     start_val = 0.05
     stop_val = 0.5
@@ -58,11 +78,11 @@ def _run_phasing_inference(alts, refs):
 
     multi_em_runner = MultiSampleEMRunner(alts, refs, b_range)
 
-    bafs, phases, ll = multi_em_runner.multisample_em()
+    bafs, raw_phases, ll = multi_em_runner.multisample_em()
 
     # Need hard phasing to assign ref/alt reads to alpha/beta
-    phases = np.rint(phases).astype(np.int8)
-    return bafs, phases
+    phases = np.rint(raw_phases).astype(np.int8)
+    return bafs, phases, raw_phases
 
 
 class MultiSampleEMRunner:
