@@ -4,6 +4,18 @@ import numpy as np
 from numpy.typing import NDArray
 
 
+from dataclasses import dataclass
+# starts, ends, totals, rdrs
+
+
+@dataclass(slots=True, frozen=True)
+class AdaptiveBinsResult:
+    starts: list[int]
+    ends: list[int]
+    totals: list[list[float|int]]
+    rdrs: list[list[float]]
+
+
 class AdaptiveBinner:
     __slots__ = (
         "_min_snp_reads",
@@ -39,7 +51,7 @@ class AdaptiveBinner:
         snp_counts_df = pd.DataFrame(data=snp_counts, index=positions)
         self._snp_counts_df = snp_counts_df.sort_index(ascending=True)
 
-    def bin_p_arm(self):
+    def bin_p_arm(self) -> AdaptiveBinsResult | None:
         snp_counts_df = self._snp_counts_df
         total_counts = self._total_counts
         all_thresholds = self._complete_thresholds
@@ -78,7 +90,7 @@ class AdaptiveBinner:
     def _print_no_snps_msg(self, chrom_arm):
         sp.log(msg=f"No SNPs found in {chrom_arm} arm for {self._chromosome}\n", level="INFO")
 
-    def bin_q_arm(self):
+    def bin_q_arm(self) -> AdaptiveBinsResult | None:
         snp_counts_df = self._snp_counts_df
         total_counts = self._total_counts
         all_thresholds = self._complete_thresholds
@@ -124,7 +136,7 @@ class AdaptiveBinner:
         total_counts,
         snp_counts_df: pd.DataFrame,
         chrom_arm: str,
-    ):
+    ) -> AdaptiveBinsResult:
         """
         Compute adaptive bins for a single chromosome arm.
         Parameters:
@@ -208,4 +220,5 @@ class AdaptiveBinner:
             rdrs[-1] = bin_total[1:] / bin_total[0]
             ends[-1] = snp_thresholds[-1]
 
-        return starts, ends, totals, rdrs
+        # return starts, ends, totals, rdrs
+        return AdaptiveBinsResult(starts=starts, ends=ends, totals=totals, rdrs=rdrs)

@@ -11,7 +11,7 @@ from numpy.typing import NDArray
 
 from hatchet.utils.ArgParsing import parse_combine_counts_args
 import hatchet.utils.Supporting as sp
-from hatchet.utils.combine_counts_utils.adaptive_binner import AdaptiveBinner
+from hatchet.utils.combine_counts_utils.adaptive_binner import AdaptiveBinner, AdaptiveBinsResult
 from hatchet.utils.combine_counts_utils.baf_inference import ComputeBafArmResult
 from hatchet.utils.combine_counts_utils.baf_inference.multi_sample import compute_baf_task_multi
 from hatchet.utils.combine_counts_utils.baf_inference.single_sample import compute_baf_task_single
@@ -402,7 +402,7 @@ def compute_baf_wrapper(bin_snps, blocksize, max_snps_per_block, test_alpha, mul
         return compute_baf_task_single(bin_snps, blocksize, max_snps_per_block, test_alpha)
 
 
-def merge_data(bins, dfs: None | list[pd.DataFrame], bafs: list[dict[str, ComputeBafArmResult]] | None, sample_names: list[str], chromosome: str|int):
+def merge_data(bins: AdaptiveBinsResult, dfs: None | list[pd.DataFrame], bafs: list[dict[str, ComputeBafArmResult]] | None, sample_names: list[str], chromosome: str|int):
     """
     Merge bins data (starts, ends, total counts, RDRs) with SNP data and BAF data for each bin.
     Parameters:
@@ -415,11 +415,11 @@ def merge_data(bins, dfs: None | list[pd.DataFrame], bafs: list[dict[str, Comput
 
     rows = []
     sample_names = sample_names[1:]  # ignore the normal sample (first in the list)
-    for i in range(len(bins[0])):
-        start = bins[0][i]
-        end = bins[1][i]
-        totals = bins[2][i]
-        rdrs = bins[3][i]
+    for i in range(len(bins.starts)):
+        start = bins.starts[i]
+        end = bins.ends[i]
+        totals = bins.totals[i]
+        rdrs = bins.rdrs[i]
 
         if dfs is not None:
             assert dfs[i].POS.min() >= start and dfs[i].POS.max() <= end, (
@@ -880,13 +880,13 @@ class InferBAFRunner:
         else:
             self._compute_baf_fxn = compute_baf_task_single
 
-    def infer_arm_baf(self, arm_bins, chrom_arm: str) -> pd.DataFrame | None:
+    def infer_arm_baf(self, arm_bins: AdaptiveBinsResult | None, chrom_arm: str) -> pd.DataFrame | None:
 
         if arm_bins is None:
             return None
 
-        bin_starts = arm_bins[0]
-        bin_ends = arm_bins[1]
+        bin_starts = arm_bins.starts
+        bin_ends = arm_bins.ends
         snpsv = self._snpsv
         # Partition SNPs for BAF inference
 
