@@ -1,10 +1,17 @@
 import numpy as np
 import pandas as pd
 from scipy.stats import norm
-from numpy.typing import NDArray
+from dataclasses import dataclass
 
 
-def merge_phasing(_, all_phase_data):
+@dataclass(slots=True, frozen=True)
+class PhasingResult:
+    blocks: list[list[int]]
+    singletons: set[int]
+    orphans: set[int]
+
+
+def merge_phasing(all_phase_data: list[PhasingResult]) -> PhasingResult:
     """
     Merge phasing results across all samples:
     if a pair of SNPs is split in any sample, they won't be split.
@@ -16,21 +23,21 @@ def merge_phasing(_, all_phase_data):
     singletons = set()
     orphans = set()
     breaks = set()
-    for i in range(len(all_phase_data)):
-        # Merge singletons and orphans
-        singletons = singletons.union(all_phase_data[i][1])
-        orphans = orphans.union(all_phase_data[i][2])
+
+    for sample_phase_data in all_phase_data:
+        singletons = singletons.union(sample_phase_data.singletons)
+        orphans = orphans.union(sample_phase_data.orphans)
 
         # Identify breaks
-        blocking = all_phase_data[i][0]
-        j = 0
+        blocking = sample_phase_data.blocks
+
         for j in range(len(blocking) - 1):
             if blocking[j][-1] == blocking[j + 1][0] - 1:
                 breaks.add(blocking[j][-1])
 
     # Split blocking in sample 1 to match other breaks
     blocks = []
-    for b in all_phase_data[0][0]:
+    for b in all_phase_data[0].blocks:
         br = np.argwhere([a in breaks or a in orphans for a in b[:-1]])
         blocks.extend([list(a) for a in np.split(b, br.flatten() + 1)])
 
@@ -42,7 +49,7 @@ def merge_phasing(_, all_phase_data):
     orphans = orphans - block_set
     singletons = singletons - block_set
 
-    return blocks, singletons, orphans
+    return PhasingResult(blocks=blocks, singletons=singletons, orphans=orphans)
 
 
 def binom_prop_test(alt1, ref1, flip1, alt2, ref2, flip2, alpha=0.1):
@@ -271,9 +278,9 @@ def consecutive(data, stepsize=1):
     return np.split(data, np.where(np.diff(data) != stepsize)[0] + 1)
 
 
-def phase_blocks_sequential(df: pd.DataFrame, blocksize=50e3, max_snps_per_block=10, alpha=0):
+def phase_blocks_sequential(df: pd.DataFrame, blocksize=50e3, max_snps_per_block=10, alpha=0) -> PhasingResult:
     if len(df) == 0:
-        return []
+        return PhasingResult([], set(), set())
 
     """NOTE: this currently only supports single-sample data"""
     assert df["SAMPLE"].nunique() == 1
@@ -325,15 +332,16 @@ def phase_blocks_sequential(df: pd.DataFrame, blocksize=50e3, max_snps_per_block
     blocks = sorted(blocks, key=lambda x: x[0])
     singletons = set(np.where(df.PHASE.isna())[0])
 
-    return blocks, singletons, orphans
+    return PhasingResult(blocks=blocks, singletons=singletons, orphans=orphans)
 
 
-def collapse_blocks(df, blocks, singletons: set[int], orphans: set[int], chromosome):
+def collapse_blocks(df: pd.DataFrame, phase_data: PhasingResult, chromosome: int|str):
     ### Construct blocked 1-bed table
     # First, merge blocks for those SNPs that are in the same block
 
-    singletons_orphans_union = singletons.union(orphans)
+    singletons_orphans_union = phase_data.singletons.union(phase_data.orphans)
     singletons_orphans_arr = np.array(sorted(singletons_orphans_union))
+    blocks = phase_data.blocks
 
     col_order = [
             "CHR",
@@ -397,7 +405,7 @@ def perform_phasing_preproc(bin_snps, blocksize, max_snps_per_block, test_alpha)
         )
         for _, d in bin_snps.groupby("SAMPLE")
     ]
-    phase_data = merge_phasing(bin_snps, all_phase_data)
+    phase_data = merge_phasing(all_phase_data)
 
-    bin_snps = collapse_blocks(bin_snps, *phase_data, bin_snps.iloc[0].CHR)
+    bin_snps = collapse_blocks(bin_snps, phase_data, bin_snps.iloc[0].CHR)
     return bin_snps
