@@ -76,41 +76,41 @@ def binom_prop_test(alt1, ref1, flip1, alt2, ref2, flip2, alpha=0.1):
 
 class BinomPropTester:
     __slots__ = (
-        "alpha",
-        "original_df",
-        "orig_cols",
-        "res_col_label",
-        "x_label",
-        "n_label",
-        "p_label",
-        "flip_label",
-        "orig_cols_to_keep",
-        "df_shift",
-        "df",
+        "_alpha",
+        "_original_df",
+        "_orig_cols",
+        "_res_col_label",
+        "_x_label",
+        "_n_label",
+        "_p_label",
+        "_flip_label",
+        "_orig_cols_to_keep",
+        "_df_shift",
+        "_df",
     )
 
     def __init__(self, df_orig: pd.DataFrame, alpha: float | int):
-        self.alpha = alpha
-        self.original_df = df_orig
-        self.orig_cols = df_orig.columns.tolist()
-        self.res_col_label = "should_not_merge_with_next"
-        self.x_label = "x"
-        self.n_label = "n"
-        self.p_label = "p"
-        self.flip_label = "FLIP"
-        self.orig_cols_to_keep = ["POS", self.flip_label]
+        self._alpha = alpha
+        self._original_df = df_orig
+        self._orig_cols = df_orig.columns.tolist()
+        self._res_col_label = "should_not_merge_with_next"
+        self._x_label = "x"
+        self._n_label = "n"
+        self._p_label = "p"
+        self._flip_label = "FLIP"
+        self._orig_cols_to_keep = ["POS", self._flip_label]
 
         self._compute_unshifted_x_n_p_columns()
 
-        self.df_shift = self._build_shifted_df()
-        self.df = self._build_subset_unshifted_df()
+        self._df_shift = self._build_shifted_df()
+        self._df = self._build_subset_unshifted_df()
 
     def binom_prop_test(self):
-        df = self.df
+        df = self._df
         z_label = "z"
         z_cdf_label = "z_cdf"
         z_check_label = "z_check"
-        res_col_label = self.res_col_label
+        res_col_label = self._res_col_label
 
         z = self._compute_z()
 
@@ -124,49 +124,49 @@ class BinomPropTester:
         df.loc[z_gt_zero_indices, z_check_label] = pre_z_gt_zero
         df.loc[~z_gt_zero_indices, z_check_label] = 2 * df[z_cdf_label].loc[~z_gt_zero_indices].to_numpy()
 
-        df[res_col_label] = df[z_check_label] < self.alpha
-        df.loc[(df[self.flip_label].isna()) | (self.df_shift[self.flip_label].isna()), res_col_label] = True
-        df = df[[*self.orig_cols_to_keep, res_col_label]]
+        df[res_col_label] = df[z_check_label] < self._alpha
+        df.loc[(df[self._flip_label].isna()) | (self._df_shift[self._flip_label].isna()), res_col_label] = True
+        df = df[[*self._orig_cols_to_keep, res_col_label]]
 
-        ret_df = pd.merge(self.original_df[self.orig_cols], df, how="left")
+        ret_df = pd.merge(self._original_df[self._orig_cols], df, how="left")
         ret_df[res_col_label] = ret_df[res_col_label].fillna(False)
         return ret_df
 
     def _compute_unshifted_x_n_p_columns(self):
-        df = self.original_df
-        x_label = self.x_label
-        n_label = self.n_label
+        df = self._original_df
+        x_label = self._x_label
+        n_label = self._n_label
         alt_col = "ALT"
         ref_col = "REF"
 
         df[x_label] = df[alt_col]
-        df.loc[df[self.flip_label] > 0, x_label] = df[ref_col]
+        df.loc[df[self._flip_label] > 0, x_label] = df[ref_col]
         df[n_label] = (df[alt_col] + df[ref_col]).clip(lower=1)
-        df[self.p_label] = df[x_label] / df[n_label]
+        df[self._p_label] = df[x_label] / df[n_label]
 
     def _build_shifted_df(self) -> pd.DataFrame:
         cols_to_shift = self._get_cols_to_shift_list()
-        df_shift = self.original_df[cols_to_shift].shift(-1)
+        df_shift = self._original_df[cols_to_shift].shift(-1)
         df_shift = df_shift.iloc[:-1]
         return df_shift
 
     def _get_cols_to_shift_list(self):
-        cols_to_shift = [self.flip_label, self.x_label, self.n_label, self.p_label]
+        cols_to_shift = [self._flip_label, self._x_label, self._n_label, self._p_label]
         return cols_to_shift
 
     def _build_subset_unshifted_df(self) -> pd.DataFrame:
         cols_to_shift = self._get_cols_to_shift_list()
-        shifted_merge_cols = self.orig_cols_to_keep + cols_to_shift[1:]
-        df = self.original_df[shifted_merge_cols]
+        shifted_merge_cols = self._orig_cols_to_keep + cols_to_shift[1:]
+        df = self._original_df[shifted_merge_cols]
         df = df.iloc[:-1]
         return df
 
     def _compute_z(self):
-        # (df[p_label].to_numpy() - df[p2].to_numpy()) / denom
+        # (p1 - p2) / denom
         z_denominator = self._compute_z_denominator()
 
-        p1 = self.df[self.p_label].to_numpy()
-        p2 = self.df_shift[self.p_label].to_numpy()
+        p1 = self._df[self._p_label].to_numpy()
+        p2 = self._df_shift[self._p_label].to_numpy()
 
         z = p1 - p2
         z /= z_denominator
@@ -175,8 +175,8 @@ class BinomPropTester:
     def _compute_z_denominator(self):
         # z_denominator = np.sqrt(p * (1 - p) * (1 / n1 + 1 / n2))
         p = self._compute_p()
-        n1 = self.df[self.n_label].to_numpy()
-        n2 = self.df_shift[self.n_label].to_numpy()
+        n1 = self._df[self._n_label].to_numpy()
+        n2 = self._df_shift[self._n_label].to_numpy()
 
         one_minus_p = 1 - p
         z_denominator = np.multiply(p, one_minus_p, out=p)
@@ -190,10 +190,10 @@ class BinomPropTester:
         return z_denominator
 
     def _compute_p(self):
-        x1 = self.df[self.x_label].to_numpy()
-        x2 = self.df_shift[self.x_label].to_numpy()
-        n1 = self.df[self.n_label].to_numpy()
-        n2 = self.df_shift[self.n_label].to_numpy()
+        x1 = self._df[self._x_label].to_numpy()
+        x2 = self._df_shift[self._x_label].to_numpy()
+        n1 = self._df[self._n_label].to_numpy()
+        n2 = self._df_shift[self._n_label].to_numpy()
 
         p_numerator = x1 + x2
         p_denominator = n1 + n2
@@ -328,48 +328,6 @@ def phase_blocks_sequential(df: pd.DataFrame, blocksize=50e3, max_snps_per_block
     return blocks, singletons, orphans
 
 
-def collapse_blocks_old(df, blocks, singletons, orphans, ch):
-    ### Construct blocked 1-bed table
-    # First, merge blocks for those SNPs that are in the same block
-
-    rows = []
-    for sample, df0 in df.groupby("SAMPLE"):
-        i = 0
-        j = 0
-        while i < len(df0):
-            if i in singletons or i in orphans:
-                r = df0.iloc[i]
-                rows.append([ch, r.POS, r.POS, sample, r.ALT, r.REF, r.TOTAL, 1])
-                i += 1
-            else:
-                block = blocks[j]
-                assert i in block, (block, i)
-                i += len(block)
-                j += 1
-
-                my_snps = df0.iloc[block]
-                start = my_snps.POS.min()
-                end = my_snps.POS.max()
-                alt = np.sum(my_snps.FLIP * my_snps.REF + (1 - my_snps.FLIP) * my_snps.ALT).astype(np.uint64)
-                ref = np.sum(my_snps.FLIP * my_snps.ALT + (1 - my_snps.FLIP) * my_snps.REF).astype(np.uint64)
-                total = np.sum(my_snps.TOTAL)
-                n_snps = len(my_snps)
-                rows.append([ch, start, end, sample, alt, ref, total, n_snps])
-
-    return pd.DataFrame(
-        rows,
-        columns=[
-            "CHR",
-            "START",
-            "END",
-            "SAMPLE",
-            "ALT",
-            "REF",
-            "TOTAL",
-            "#SNPS",
-        ],
-    ).sort_values(by=["CHR", "START", "SAMPLE"])
-
 def collapse_blocks(df, blocks, singletons: set[int], orphans: set[int], chromosome):
     ### Construct blocked 1-bed table
     # First, merge blocks for those SNPs that are in the same block
@@ -388,7 +346,6 @@ def collapse_blocks(df, blocks, singletons: set[int], orphans: set[int], chromos
             "#SNPS",
         ]
 
-    rows = []
     sample_df_list = []
     flip_mask = df["FLIP"] > 0
     df["phased_alt"] = df["ALT"]
@@ -396,12 +353,7 @@ def collapse_blocks(df, blocks, singletons: set[int], orphans: set[int], chromos
     df["phased_ref"] = df["REF"]
     df.loc[flip_mask, "phased_ref"] = df["ALT"]
 
-    # df["phased_alt"] =
-
     for sample, sample_df in df.groupby("SAMPLE"):
-        i = 0
-        j = 0
-        # sample_df_list = []
 
         orphans_singletons_df = sample_df.iloc[singletons_orphans_arr]
         orphans_singletons_df["#SNPS"] = 1
@@ -409,18 +361,9 @@ def collapse_blocks(df, blocks, singletons: set[int], orphans: set[int], chromos
         orphans_singletons_df["END"] = orphans_singletons_df["POS"]
         orphans_singletons_df = orphans_singletons_df[col_order]
 
-        # sample_df_list.append(orphans_singletons_df)
-
         block_records = []
         for block in blocks:
             block_df: pd.DataFrame = sample_df.iloc[block]
-            # df[x_label] = df[alt_col]
-            # df.loc[df[self.flip_label] > 0, x_label] = df[ref_col]
-            # flip_mask = block_df["FLIP"] > 0
-            # block_df["phased_alt"] = block_df["ALT"]
-            # block_df.loc[flip_mask, "phased_alt"] = block_df["REF"]
-            # block_df["phased_ref"] = block_df["REF"]
-            # block_df.loc[flip_mask, "phased_ref"] = block_df["ALT"]
 
             record = {"CHR": chromosome,
                       "START": block_df["POS"].min(),
@@ -441,49 +384,3 @@ def collapse_blocks(df, blocks, singletons: set[int], orphans: set[int], chromos
     ret_df = ret_df.sort_values(by=["CHR", "START", "SAMPLE"], ignore_index=True)
     return ret_df
 
-    # block_df_aggr = block_df.aggregate(
-    #     # CHR=("CHR", "first"),
-    #     START=("POS", "min"),
-    #     END=("POS", "max"),
-    #     # SAMPLE=("SAMPLE", "first"),
-    #     nALT=("phased_alt", "sum"),
-    #     nREF=("phased_ref", "sum"),
-    #     nTOTAL=("TOTAL", "sum"),
-    #     SNPS=("POS", "size"),
-    #     # axis="columns",
-    # )
-    # print('d')
-
-    # while i < len(sample_df):
-    #     if i in singletons or i in orphans:
-    #         r = sample_df.iloc[i]
-    #         rows.append([chromosome, r.POS, r.POS, sample, r.ALT, r.REF, r.TOTAL, 1])
-    #         i += 1
-    #     else:
-    #         block = blocks[j]
-    #         assert i in block, (block, i)
-    #         i += len(block)
-    #         j += 1
-    #
-    #         my_snps = sample_df.iloc[block]
-    #         start = my_snps.POS.min()
-    #         end = my_snps.POS.max()
-    #         alt = np.sum(my_snps.FLIP * my_snps.REF + (1 - my_snps.FLIP) * my_snps.ALT).astype(np.uint64)
-    #         ref = np.sum(my_snps.FLIP * my_snps.ALT + (1 - my_snps.FLIP) * my_snps.REF).astype(np.uint64)
-    #         total = np.sum(my_snps.TOTAL)
-    #         n_snps = len(my_snps)
-    #         rows.append([chromosome, start, end, sample, alt, ref, total, n_snps])
-
-    # return pd.DataFrame(
-    #     rows,
-    #     columns=[
-    #         "CHR",
-    #         "START",
-    #         "END",
-    #         "SAMPLE",
-    #         "ALT",
-    #         "REF",
-    #         "TOTAL",
-    #         "#SNPS",
-    #     ],
-    # ).sort_values(by=["CHR", "START", "SAMPLE"])
