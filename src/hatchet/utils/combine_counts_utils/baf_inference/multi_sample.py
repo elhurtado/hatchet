@@ -1,10 +1,12 @@
 import numpy as np
 from scipy.special import softmax
 from numpy.typing import NDArray
+
+from hatchet.utils.combine_counts_utils.baf_inference import ComputeBafArmResult
 from hatchet.utils.combine_counts_utils.baf_inference.shared import perform_phasing_preproc
 
 
-def compute_baf_task_multi(bin_snps, blocksize, max_snps_per_block, test_alpha):
+def compute_baf_task_multi(bin_snps, blocksize, max_snps_per_block, test_alpha) -> dict[str, ComputeBafArmResult]:
     """
     Estimates the BAF for the bin containing exactly <bin_snps> SNPs.
     <bin_snps> is a dataframe with at least ALT and REF columns containing read counts.
@@ -36,8 +38,6 @@ def compute_baf_task_multi(bin_snps, blocksize, max_snps_per_block, test_alpha):
 
     base_phase_table = build_phase_table(base_phase_table, phases, raw_phases)
 
-    print(base_phase_table)
-
     # Compose results table
     for i, sample in enumerate(samples):
         # sample = samples[i]
@@ -52,7 +52,8 @@ def compute_baf_task_multi(bin_snps, blocksize, max_snps_per_block, test_alpha):
         baf = bafs[i]
         cov = np.sum(alpha + beta) / n_snps
 
-        result[sample] = n_snps, cov, baf, alpha, beta
+        # result[sample] = n_snps, cov, baf, alpha, beta
+        result[sample] = ComputeBafArmResult(n_snps=n_snps, cov=cov, baf=baf, alpha=alpha, beta=beta)
     return result
 
 
@@ -240,25 +241,3 @@ class MultiSampleEMRunner:
             theta = t1 / totals_sum
             assert not np.isnan(theta, out=temp_theta_is_nan_arr).any(), (theta, t1)
         return phases, theta
-
-    def _theta_diff_ge_tol(self, prev, temp_theta_arr, temp_theta_is_nan_arr, theta, threshold):
-        """
-        Computes the equivalent of np.all(np.abs(prev - theta) >= tol), but uses already created arrays to avoid new allocations
-
-        :param prev: Previous iteration's theta
-        :type prev: NDArray
-        :param temp_theta_arr: Allocated array that matches the shape and dtype of theta
-        :type temp_theta_arr: NDArray
-        :param temp_theta_is_nan_arr: Allocated boolean array that matches the shape of theta
-        :type temp_theta_is_nan_arr: NDArray[np.bool_]
-        :param theta: Current theta array
-        :type theta: NDArray
-        :param threshold: The tolerance threshold to test against
-        :type threshold: float
-        :return: Whether the absolute differences between current and previous theta are all >= threshold (tol)
-        :rtype: bool
-        """
-        prev_theta_diff = np.subtract(prev, theta, out=temp_theta_arr)
-        abs_prev_theta_diff = np.fabs(prev_theta_diff, out=prev_theta_diff)
-        bool_test_arr = np.greater_equal(abs_prev_theta_diff, threshold, out=temp_theta_is_nan_arr)
-        return bool_test_arr.all()

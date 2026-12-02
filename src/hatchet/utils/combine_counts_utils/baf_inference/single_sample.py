@@ -1,10 +1,11 @@
 import numpy as np
 from scipy.stats import binom
 
+from hatchet.utils.combine_counts_utils.baf_inference import ComputeBafArmResult
 from hatchet.utils.combine_counts_utils.baf_inference.shared import perform_phasing_preproc
 
 
-def compute_baf_task_single(bin_snps, blocksize, max_snps_per_block, test_alpha):
+def compute_baf_task_single(bin_snps, blocksize, max_snps_per_block, test_alpha) -> dict[str, ComputeBafArmResult]:
     """
     Estimates the BAF for the bin containing exactly <bin_snps> SNPs.
     <bin_snps> is a dataframe with at least ALT and REF columns containing read counts.
@@ -30,7 +31,8 @@ def compute_baf_task_single(bin_snps, blocksize, max_snps_per_block, test_alpha)
 
         cov = np.sum(alpha + beta) / n_snps
 
-        result[sample] = n_snps, cov, baf, alpha, beta
+        # result[sample] = n_snps, cov, baf, alpha, beta
+        result[sample] = ComputeBafArmResult(n_snps=n_snps, cov=cov, baf=baf, alpha=alpha, beta=beta)
     return result
 
 

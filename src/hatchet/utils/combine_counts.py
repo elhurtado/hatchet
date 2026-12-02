@@ -12,6 +12,7 @@ from numpy.typing import NDArray
 from hatchet.utils.ArgParsing import parse_combine_counts_args
 import hatchet.utils.Supporting as sp
 from hatchet.utils.combine_counts_utils.adaptive_binner import AdaptiveBinner
+from hatchet.utils.combine_counts_utils.baf_inference import ComputeBafArmResult
 from hatchet.utils.combine_counts_utils.baf_inference.multi_sample import compute_baf_task_multi
 from hatchet.utils.combine_counts_utils.baf_inference.single_sample import compute_baf_task_single
 from hatchet.utils.count_utils import load_centromere_table
@@ -242,10 +243,10 @@ class ReaderOfSNPs:
     def _filter_SNPs_if_not_present_in_all_samples(self, snpsv) -> pd.DataFrame:
         num_samples = snpsv["SAMPLE"].nunique()
 
-        if "PHASE" in snpsv.columns:
-            grp_cols = ["POS", "PHASE"]
-        else:
-            grp_cols = "POS"
+        # if "PHASE" in snpsv.columns:
+        #     grp_cols = ["POS", "PHASE"]
+        # else:
+        grp_cols = "POS"
 
         group_transform = snpsv.groupby(grp_cols)["SAMPLE"].transform("size")
         snpsv = snpsv.loc[group_transform == num_samples]
@@ -401,7 +402,7 @@ def compute_baf_wrapper(bin_snps, blocksize, max_snps_per_block, test_alpha, mul
         return compute_baf_task_single(bin_snps, blocksize, max_snps_per_block, test_alpha)
 
 
-def merge_data(bins, dfs, bafs, sample_names, chromosome):
+def merge_data(bins, dfs: None | list[pd.DataFrame], bafs: list[dict[str, ComputeBafArmResult]] | None, sample_names: list[str], chromosome: str|int):
     """
     Merge bins data (starts, ends, total counts, RDRs) with SNP data and BAF data for each bin.
     Parameters:
@@ -428,7 +429,7 @@ def merge_data(bins, dfs, bafs, sample_names, chromosome):
                 dfs[i].POS.min(),
                 dfs[i].POS.max(),
             )
-            snpcounts_from_df = dfs[i].pivot(index="POS", columns="SAMPLE", values="TOTAL").sum(axis=0)
+            # snpcounts_from_df = dfs[i].pivot(index="POS", columns="SAMPLE", values="TOTAL").sum(axis=0)
 
         for j in range(len(sample_names)):
             sample = sample_names[j]
@@ -437,7 +438,15 @@ def merge_data(bins, dfs, bafs, sample_names, chromosome):
             rdr = rdrs[j]
 
             if dfs is not None:
-                nsnps, cov, baf, alpha, beta = bafs[i][sample]
+                # nsnps, cov, baf, alpha, beta = bafs[i][sample]
+                # nsnps, cov, baf, alpha, beta = bafs[i][sample]
+                bafs_obj = bafs[i][sample]
+                nsnps = bafs_obj.n_snps
+                cov = bafs_obj.cov
+                baf = bafs_obj.baf
+                alpha = bafs_obj.alpha
+                beta = bafs_obj.beta
+                snpcounts_from_df = dfs[i].pivot(index="POS", columns="SAMPLE", values="TOTAL").sum(axis=0)
                 assert snpcounts_from_df[sample] == alpha + beta, (i, sample)
             else:
                 nsnps, cov, baf, alpha, beta = 0, 0, 0, 0, 0
