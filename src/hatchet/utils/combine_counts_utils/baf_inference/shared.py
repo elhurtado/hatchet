@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 @dataclass(slots=True, frozen=True)
 class PhasingResult:
-    blocks: list[list[int]]
+    blocks: list[list[int]|np.ndarray[tuple[int], np.dtype[np.int_]]]
     singletons: set[int]
     orphans: set[int]
 
@@ -39,7 +39,7 @@ def merge_phasing(all_phase_data: list[PhasingResult]) -> PhasingResult:
     blocks = []
     for b in all_phase_data[0].blocks:
         br = np.argwhere([a in breaks or a in orphans for a in b[:-1]])
-        blocks.extend([list(a) for a in np.split(b, br.flatten() + 1)])
+        blocks.extend(np.split(b, br.flatten() + 1))
 
     orphans = orphans.union([a[0] for a in blocks if len(a) == 1])
     blocks = [b for b in blocks if len(b) > 1]
