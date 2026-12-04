@@ -23,7 +23,6 @@ def compute_baf_task_multi(bin_snps, blocksize, max_snps_per_block, test_alpha) 
 
         alts = bin_snps.pivot(index="SAMPLE", columns="START", values="ALT").to_numpy()
         refs = bin_snps.pivot(index="SAMPLE", columns="START", values="REF").to_numpy()
-        # n_snpsold = (bin_snps["#SNPS"].sum() / bin_snps.SAMPLE.nunique()).astype(np.uint32)
         n_snps = bin_snps.loc[bin_snps["SAMPLE"] == samples[0], "#SNPS"].sum()
 
         base_phase_table = bin_snps[["CHR", "START", "END", "#SNPS"]].drop_duplicates(ignore_index=True)
@@ -41,13 +40,12 @@ def compute_baf_task_multi(bin_snps, blocksize, max_snps_per_block, test_alpha) 
     bafs, phases, raw_phases = _run_phasing_inference(alts, refs)
 
     phase_table = build_phase_table(base_phase_table, phases, raw_phases)
+    snps_grouped = bin_snps.groupby("SAMPLE", sort=False)
 
     # Compose results table
     for i, sample in enumerate(samples):
-        # sample = samples[i]
 
-        # Check that sample indexing lines up
-        my_snps = bin_snps.loc[bin_snps.SAMPLE == sample]
+        my_snps = snps_grouped.get_group(sample)
         assert np.array_equal(my_snps.ALT, alts[i])
         assert np.array_equal(my_snps.REF, refs[i])
 
@@ -56,7 +54,6 @@ def compute_baf_task_multi(bin_snps, blocksize, max_snps_per_block, test_alpha) 
         baf = bafs[i]
         cov = np.sum(alpha + beta) / n_snps
 
-        # result[sample] = n_snps, cov, baf, alpha, beta
         result[sample] = ComputeBafArmResult(n_snps=n_snps, cov=cov, baf=baf, alpha=alpha, beta=beta)
 
     return result, phase_table
