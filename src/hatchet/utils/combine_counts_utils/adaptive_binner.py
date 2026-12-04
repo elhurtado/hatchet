@@ -5,14 +5,13 @@ from numpy.typing import NDArray
 
 
 from dataclasses import dataclass
-# starts, ends, totals, rdrs
 
 
 @dataclass(slots=True, frozen=True)
 class AdaptiveBinsResult:
     starts: list[int]
     ends: list[int]
-    totals: list[list[float|int]]
+    totals: list[list[float | int]]
     rdrs: list[list[float]]
 
 
@@ -59,9 +58,9 @@ class AdaptiveBinner:
 
         self._print_binning_begin_msg(chrom_arm)
 
-        lil_checky_check = snp_counts_df.index.searchsorted(self._centromere_start, side="right")
+        has_snps_before_centromere = snp_counts_df.index.searchsorted(self._centromere_start, side="right") > 0
 
-        if lil_checky_check > 0:
+        if has_snps_before_centromere:
             last_snp_before_centromere_idx = snp_counts_df.index.searchsorted(self._centromere_start, side="left") - 1
             last_snp_before_centromere = snp_counts_df.index[last_snp_before_centromere_idx]
 
@@ -99,9 +98,9 @@ class AdaptiveBinner:
 
         self._print_binning_begin_msg(chrom_arm)
 
-        lil_checky_check = (snp_counts_df.index.to_numpy() >= self._centromere_end).any()
+        has_snps_after_centromere = (snp_counts_df.index.to_numpy() >= self._centromere_end).any()
 
-        if lil_checky_check:
+        if has_snps_after_centromere:
             first_snp_after_centromere_idx = snp_counts_df.index.searchsorted(self._centromere_end, side="right")
             first_snp_after_centromere = snp_counts_df.index[first_snp_after_centromere_idx]
 
