@@ -13,38 +13,44 @@ def compute_baf_task_single(bin_snps, blocksize, max_snps_per_block, test_alpha)
     <blocksize>, <max_snps_per_block>, and <test_alpha> are used only for constructing phase blocks.
     """
 
-    samples = sorted(bin_snps.SAMPLE.unique())
+    # samples = sorted(bin_snps.SAMPLE.unique())
     result = {}
 
     phasing = "PHASE" in bin_snps.columns
     if phasing:
         bin_snps = perform_phasing_preproc(bin_snps, blocksize, max_snps_per_block, test_alpha)
 
+    if phasing:
+        base_phase_table = bin_snps[["CHR", "START", "END", "#SNPS", "SAMPLE"]].drop_duplicates(ignore_index=True)
+    else:
+        base_phase_table = bin_snps[["CHR", "POS", "SAMPLE"]].drop_duplicates(ignore_index=True)
+        base_phase_table["END"] = base_phase_table["POS"]
+        base_phase_table = base_phase_table.rename(columns={"POS": "START"})
+        base_phase_table["#SNPS"] = 1
+
     phase_table_list = []
 
-    for sample in samples:
+    grouped_phase_table = base_phase_table.groupby("SAMPLE", sort=False)
+    snps_grouped = bin_snps.groupby("SAMPLE", sort=False)
+
+    for sample, curr_snps in snps_grouped:
         # Compute BAF
-        curr_snps = bin_snps.loc[bin_snps.SAMPLE == sample]
+        # curr_snps = bin_snps.loc[bin_snps.SAMPLE == sample]
         n_snps = len(curr_snps)
 
         if phasing:
             n_snps = curr_snps["#SNPS"].sum()
-            base_phase_table = bin_snps[["CHR", "START", "END", "#SNPS", "SAMPLE"]].drop_duplicates(ignore_index=True)
-        else:
-            base_phase_table = bin_snps[["CHR", "POS", "SAMPLE"]].drop_duplicates(ignore_index=True)
-            base_phase_table["END"] = base_phase_table["POS"]
-            base_phase_table = base_phase_table.rename(columns={"POS": "START"})
-            base_phase_table["#SNPS"] = 1
+
+        sample_phase_table = grouped_phase_table.get_group(sample)
 
         baf, alpha, beta, phases, raw_phases = apply_EM(totals_in=curr_snps.TOTAL, alts_in=curr_snps.ALT)
 
-        phase_table = build_phase_table(base_phase_table, phases, raw_phases)
+        phase_table = build_phase_table(sample_phase_table, phases, raw_phases)
 
         phase_table_list.append(phase_table)
 
         cov = np.sum(alpha + beta) / n_snps
 
-        # result[sample] = n_snps, cov, baf, alpha, beta
         result[sample] = ComputeBafArmResult(n_snps=n_snps, cov=cov, baf=baf, alpha=alpha, beta=beta)
 
     phase_table = pd.concat(phase_table_list, ignore_index=True)
