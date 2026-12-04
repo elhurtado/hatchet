@@ -49,11 +49,11 @@ def main(args=None):
 
     sweet_lil_launcher = PoolLauncher(combine_counts_args)
 
-    outfiles = sweet_lil_launcher.launch_that_pool()
+    counts_outfiles, phase_outfiles = sweet_lil_launcher.launch_that_pool()
 
     outfile = combine_counts_args.outfile
 
-    big_bb = merge_processed_chrom_bb_tables(outfiles)
+    big_bb = merge_processed_chrom_bb_tables(counts_outfiles)
 
     correct_read_counts_per_sample(combine_counts_args.totalcounts, big_bb, combine_counts_args.sample_names)
 
@@ -66,9 +66,26 @@ def main(args=None):
     big_bb.END = big_bb.END + 1
     big_bb.to_csv(outfile + ".withXY", index=False, sep="\t")
 
-    delete_intermediate_BB_files(outfiles)
+    del autosomal_bb
+    del big_bb
+
+    delete_intermediate_chrom_files(counts_outfiles)
+
+    merge_and_write_phasing_table(outfile, phase_outfiles)
+
+    delete_intermediate_chrom_files(phase_outfiles, deleted_file_descriptor="phasing")
 
     sp.log(msg="# Done\n", level="STEP")
+
+
+def merge_and_write_phasing_table(outfile, phase_outfiles):
+    sp.log(
+        msg="# Merging per-chromosome phasing files\n",
+        level="STEP",
+    )
+
+    phasing_df = pd.concat(map(pd.read_table, phase_outfiles), ignore_index=True)
+    phasing_df.to_csv(outfile + "_phasing.tsv.gz", index=False, sep="\t")
 
 
 class PoolLauncher:
@@ -83,11 +100,19 @@ class PoolLauncher:
 
     def launch_that_pool(self):
         args = self._args
+        counts_files = []
+        phase_files = []
 
         if self._n_workers == 1:
-            processed_out_files = [run_chromosome(*self._get_args_tuple(chrom)) for chrom in args.chromosomes]
+            # counts_files = [run_chromosome(*self._get_args_tuple(chrom)) for chrom in args.chromosomes]
+            # counts_files = []
+            # phase_files = []
+            for chrom in args.chromosomes:
+                chrom_counts_file, chrom_phases_file = run_chromosome(*self._get_args_tuple(chrom))
+                counts_files.append(chrom_counts_file)
+                phase_files.append(chrom_phases_file)
         else:
-            processed_out_files = []
+
             with ProcessPoolExecutor(max_workers=self._n_workers, mp_context=get_context("spawn")) as pool:
                 pool_results = {
                     pool.submit(
@@ -103,10 +128,12 @@ class PoolLauncher:
                     if exception is not None:
                         raise exception
 
-                    processed_out_files.append(future.result())
+                    chrom_counts_file, chrom_phases_file = future.result()
+                    counts_files.append(chrom_counts_file)
+                    phase_files.append(chrom_phases_file)
                     pool_results.remove(future)
                     del future
-        return processed_out_files
+        return counts_files, phase_files
 
     def _get_args_tuple(self, chrom):
         args = self._args
@@ -127,7 +154,8 @@ class PoolLauncher:
                     args.blocksize,
                     args.max_snps_per_block,
                     args.test_alpha,
-                    args.use_classic_phase_filter,)
+                    args.use_classic_phase_filter,
+                    f"{args.outfile}.phasing_{chrom}",)
         return args_tuple
 
 
@@ -171,9 +199,9 @@ def correct_read_counts_per_sample(totalcounts: str, big_bb: pd.DataFrame, sampl
         big_bb["NORMAL_READS"] = (big_bb.CORRECTED_READS / big_bb.RD).astype(np.uint32)
 
 
-def delete_intermediate_BB_files(outfiles):
+def delete_intermediate_chrom_files(outfiles, deleted_file_descriptor: str= "BB"):
     sp.log(
-        msg="# Deleting intermediate chromosomal BB files:\n",
+        msg=f"# Deleting intermediate chromosomal {deleted_file_descriptor} files:\n",
         level="STEP",
     )
     # [os.remove(f) for f in outfiles]
@@ -687,7 +715,7 @@ def run_chromosome(
     baffile,
     all_names,
     chromosome,
-    outfile,
+    chrom_counts_outfile,
     centromere_start,
     centromere_end,
     min_snp_reads,
@@ -700,18 +728,19 @@ def run_chromosome(
     max_snps_per_block,
     test_alpha,
     use_classic_phase_filter: bool,
-) -> str:
+    chrom_phases_outfile,
+) -> tuple[str, str]:
     """
     Perform adaptive binning and infer BAFs to produce a HATCHet BB file for a single chromosome.
     """
 
     try:
-        if os.path.exists(outfile):
+        if os.path.exists(chrom_counts_outfile):
             sp.log(
                 msg=f"Output file already exists, skipping chromosome {chromosome}\n",
                 level="INFO",
             )
-            return outfile
+            return chrom_counts_outfile
 
         bin_builder, min_snp_reads, snpsv = parse_chrom_input_init_bin_builder(
             all_names,
@@ -743,18 +772,21 @@ def run_chromosome(
             xy,
         )
 
-        bb_p = infer_baf_runner.infer_arm_baf(bins_p, "p")
-        bb_q = infer_baf_runner.infer_arm_baf(bins_q, "q")
+        bb_p, phases_p = infer_baf_runner.infer_arm_baf(bins_p, "p")
+        bb_q, phases_q = infer_baf_runner.infer_arm_baf(bins_q, "q")
 
         if bb_p is None and bb_q is None:
             raise ValueError(sp.error(f"No SNPs found on either arm of chromosome {chromosome}!"))
 
         bb = pd.concat([bb_p, bb_q])
-        bb.to_csv(outfile, index=False, sep="\t")
+        bb.to_csv(chrom_counts_outfile, index=False, sep="\t")
+
+        chrom_phases = pd.concat([phases_p, phases_q], ignore_index=True)
+        chrom_phases.to_csv(chrom_phases_outfile, index=False, sep="\t")
 
         sp.log(msg=f"Done chromosome {chromosome}\n", level="INFO")
 
-        return outfile
+        return chrom_counts_outfile, chrom_phases_outfile
     except Exception as e:
         sp.log(msg=f"Error in chromosome {chromosome}:", level="ERROR")
         sp.log(msg=str(e), level="ERROR")
@@ -880,10 +912,10 @@ class InferBAFRunner:
         else:
             self._compute_baf_fxn = compute_baf_task_single
 
-    def infer_arm_baf(self, arm_bins: AdaptiveBinsResult | None, chrom_arm: str) -> pd.DataFrame | None:
+    def infer_arm_baf(self, arm_bins: AdaptiveBinsResult | None, chrom_arm: str) -> tuple[pd.DataFrame | None, pd.DataFrame | None]:
 
         if arm_bins is None:
-            return None
+            return None, None
 
         bin_starts = arm_bins.starts
         bin_ends = arm_bins.ends
@@ -900,6 +932,7 @@ class InferBAFRunner:
             # TODO: compute BAFs for XX
             dfs_arm = None
             bafs_arm = None
+            arm_phase_df = None
         else:
             dfs_arm = [snpsv.loc[snpsv["POS"].between(bin_starts[i], bin_ends[i])] for i in range(len(bin_starts))]
 
@@ -910,18 +943,27 @@ class InferBAFRunner:
                         >= self._min_snp_reads
                     ), i
 
-            bafs_arm = [
-                self._compute_baf_fxn(
+            bafs_arm = []
+            phase_df_list = []
+            for d in dfs_arm:
+                bin_baf_res, bin_phase_df = self._compute_baf_fxn(
                     d,
                     self._blocksize,
                     self._max_snps_per_block,
                     self._test_alpha,
                 )
-                for d in dfs_arm
-            ]
+                bafs_arm.append(bin_baf_res)
+                phase_df_list.append(bin_phase_df)
+
+            arm_phase_df = pd.concat(phase_df_list, ignore_index=True)
 
         bb_arm = merge_data(arm_bins, dfs_arm, bafs_arm, self._all_names, self._chromosome)
 
+        self._correct_haplotype_switches(bb_arm, chrom_arm)
+
+        return bb_arm, arm_phase_df
+
+    def _correct_haplotype_switches(self, bb_arm, chrom_arm):
         bafs_arm = bb_arm.pivot(index=["#CHR", "START"], columns="SAMPLE", values="BAF").to_numpy()
         if bafs_arm.shape[0] > 2:
             sp.log(msg=f"Correcting haplotype switches on {self._chromosome} {chrom_arm} arm...\n", level="STEP")
@@ -941,7 +983,6 @@ class InferBAFRunner:
             # flatten these results out and put them back into the BAF array
             bb_arm["ORIGINAL_BAF"] = bb_arm.BAF
             bb_arm["BAF"] = corrected_bafs_arm.flatten()
-        return bb_arm
 
 
 def load_chrom_reads_arrays_from_disk(arraystem, chromosome):
