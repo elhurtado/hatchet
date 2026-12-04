@@ -37,7 +37,7 @@ class CombineCountsArgs:
     test_alpha: float
     multisample: bool
     ref_version: str
-    use_classic_phase_filter: bool
+    use_updated_phase_filter: bool
 
 
 def main(args=None):
@@ -151,7 +151,7 @@ class PoolLauncher:
             args.blocksize,
             args.max_snps_per_block,
             args.test_alpha,
-            args.use_classic_phase_filter,
+            args.use_updated_phase_filter,
             f"{args.outfile}.phasing_{chrom}",
         )
         return args_tuple
@@ -233,14 +233,14 @@ class ReaderOfSNPs:
         baf_file: str,
         curr_chromosome: str,
         all_names: list[str],
-        use_og_hatchet_filter=False,
+        use_updated_phase_filter=False,
         phasefile: str | None = None,
     ):
         self.all_names = all_names[1:]
         self.baf_file = baf_file
         self.curr_chromosome = curr_chromosome
         self.phasefile = phasefile
-        self.use_og_hatchet_filter: bool = use_og_hatchet_filter
+        self.use_og_hatchet_filter: bool = not use_updated_phase_filter
 
         if self.use_og_hatchet_filter:
             sp.log(
@@ -406,12 +406,12 @@ class ReaderOfSNPs:
         return phases
 
 
-def read_snps(baf_file, curr_chromosome, all_names, use_classic_phase_filter: bool, phasefile=None):
+def read_snps(baf_file, curr_chromosome, all_names, use_updated_phase_filter: bool, phasefile=None):
     """
     Read and validate SNP data for this patient (TSV table output from HATCHet deBAF.py).
     """
     snp_reader = ReaderOfSNPs(
-        baf_file, curr_chromosome, all_names, phasefile=phasefile, use_og_hatchet_filter=use_classic_phase_filter
+        baf_file, curr_chromosome, all_names, phasefile=phasefile, use_updated_phase_filter=use_updated_phase_filter
     )
     return snp_reader.read_those_SNPs()
 
@@ -718,7 +718,7 @@ def run_chromosome(
     blocksize,
     max_snps_per_block,
     test_alpha,
-    use_classic_phase_filter: bool,
+    use_updated_phase_filter: bool,
     chrom_phases_outfile,
 ) -> tuple[str, str]:
     """
@@ -744,7 +744,7 @@ def run_chromosome(
             min_total_reads,
             phasefile,
             xy,
-            use_classic_phase_filter,
+            use_updated_phase_filter,
         )
 
         bins_p = bin_builder.bin_p_arm()

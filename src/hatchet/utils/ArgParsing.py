@@ -795,10 +795,11 @@ def parse_combine_counts_args(args=None):
         help="Version of reference genome used in BAM files",
     )
     parser.add_argument(
-        "--use-classic-phase-filter",
+        "--use-updated-phase-filter",
         action="store_true",
         required=False,
-        help="Enables the original Raphael-group phased SNP filter, which did not filter to only phased SNPs.",
+        help="Disables the original Raphael-group phased SNP filter, which did not filter to only phased SNPs,"
+             " and enables updated SNP filter, which keeps only phased SNPs.",
     )
     args = parser.parse_args(args)
 
@@ -912,7 +913,7 @@ def parse_combine_counts_args(args=None):
         "test_alpha": args.alpha,
         "multisample": not args.ss_em,
         "ref_version": ver,
-        "use_classic_phase_filter": args.use_classic_phase_filter
+        "use_updated_phase_filter": args.use_updated_phase_filter
     }
 
 
