@@ -1,11 +1,12 @@
 import numpy as np
+import pandas as pd
 from scipy.stats import binom
 
 from hatchet.utils.combine_counts_utils.baf_inference import ComputeBafArmResult
-from hatchet.utils.combine_counts_utils.baf_inference.shared import perform_phasing_preproc
+from hatchet.utils.combine_counts_utils.baf_inference.shared import perform_phasing_preproc, build_phase_table
 
 
-def compute_baf_task_single(bin_snps, blocksize, max_snps_per_block, test_alpha) -> dict[str, ComputeBafArmResult]:
+def compute_baf_task_single(bin_snps, blocksize, max_snps_per_block, test_alpha) -> tuple[dict[str, ComputeBafArmResult], pd.DataFrame]:
     """
     Estimates the BAF for the bin containing exactly <bin_snps> SNPs.
     <bin_snps> is a dataframe with at least ALT and REF columns containing read counts.
@@ -19,6 +20,8 @@ def compute_baf_task_single(bin_snps, blocksize, max_snps_per_block, test_alpha)
     if phasing:
         bin_snps = perform_phasing_preproc(bin_snps, blocksize, max_snps_per_block, test_alpha)
 
+    phase_table_list = []
+
     for sample in samples:
         # Compute BAF
         curr_snps = bin_snps.loc[bin_snps.SAMPLE == sample]
@@ -26,14 +29,27 @@ def compute_baf_task_single(bin_snps, blocksize, max_snps_per_block, test_alpha)
 
         if phasing:
             n_snps = curr_snps["#SNPS"].sum()
+            base_phase_table = bin_snps[["CHR", "START", "END", "#SNPS", "SAMPLE"]].drop_duplicates(ignore_index=True)
+        else:
+            base_phase_table = bin_snps[["CHR", "POS", "SAMPLE"]].drop_duplicates(ignore_index=True)
+            base_phase_table["END"] = base_phase_table["POS"]
+            base_phase_table = base_phase_table.rename(columns={"POS": "START"})
+            base_phase_table["#SNPS"] = 1
 
-        baf, alpha, beta = apply_EM(totals_in=curr_snps.TOTAL, alts_in=curr_snps.ALT)
+        baf, alpha, beta, phases, raw_phases = apply_EM(totals_in=curr_snps.TOTAL, alts_in=curr_snps.ALT)
+
+        phase_table = build_phase_table(base_phase_table, phases, raw_phases)
+
+        phase_table_list.append(phase_table)
 
         cov = np.sum(alpha + beta) / n_snps
 
         # result[sample] = n_snps, cov, baf, alpha, beta
         result[sample] = ComputeBafArmResult(n_snps=n_snps, cov=cov, baf=baf, alpha=alpha, beta=beta)
-    return result
+
+    phase_table = pd.concat(phase_table_list, ignore_index=True)
+
+    return result, phase_table
 
 
 def EM(totals_in, alts_in, start, tol=1e-6):
@@ -69,14 +85,16 @@ def EM(totals_in, alts_in, start, tol=1e-6):
 
 
 def apply_EM(totals_in, alts_in):
-    baf, phases, logl = max(
+    baf, raw_phases, logl = max(
         (EM(totals_in, alts_in, start=st) for st in np.linspace(0.01, 0.49, 50)),
         key=(lambda x: x[2]),
     )
     refs = totals_in - alts_in
-    phases = phases.round().astype(np.int8)
+    phases = raw_phases.round().astype(np.int8)
     return (
         baf,
         np.sum(np.choose(phases, [refs, alts_in])),
         np.sum(np.choose(phases, [alts_in, refs])),
+        phases,
+        raw_phases,
     )

@@ -409,3 +409,15 @@ def perform_phasing_preproc(bin_snps, blocksize, max_snps_per_block, test_alpha)
 
     bin_snps = collapse_blocks(bin_snps, phase_data, bin_snps.iloc[0].CHR)
     return bin_snps
+
+
+def build_phase_table(base_phase_table, phases, raw_phases):
+    base_phase_table["haplotype_0_phase"] = phases
+    base_phase_table["haplotype_1_phase"] = 1 - phases
+    base_phase_table["haplotype_0_raw_phase_val"] = raw_phases
+    base_phase_table["haplotype_1_raw_phase_val"] = 1 - raw_phases
+    base_phase_table["haplotype_0_allele"] = "REF"
+    base_phase_table.loc[base_phase_table["haplotype_0_phase"] == 1, "haplotype_0_allele"] = "ALT"
+    base_phase_table["haplotype_1_allele"] = "ALT"
+    base_phase_table.loc[base_phase_table["haplotype_0_phase"] == 1, "haplotype_1_allele"] = "REF"
+    return base_phase_table

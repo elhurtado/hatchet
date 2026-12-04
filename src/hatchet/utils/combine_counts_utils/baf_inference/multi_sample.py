@@ -1,12 +1,13 @@
 import numpy as np
+import pandas as pd
 from scipy.special import softmax
 from numpy.typing import NDArray
 
 from hatchet.utils.combine_counts_utils.baf_inference import ComputeBafArmResult
-from hatchet.utils.combine_counts_utils.baf_inference.shared import perform_phasing_preproc
+from hatchet.utils.combine_counts_utils.baf_inference.shared import perform_phasing_preproc, build_phase_table
 
 
-def compute_baf_task_multi(bin_snps, blocksize, max_snps_per_block, test_alpha) -> dict[str, ComputeBafArmResult]:
+def compute_baf_task_multi(bin_snps, blocksize, max_snps_per_block, test_alpha) -> tuple[dict[str, ComputeBafArmResult], pd.DataFrame]:
     """
     Estimates the BAF for the bin containing exactly <bin_snps> SNPs.
     <bin_snps> is a dataframe with at least ALT and REF columns containing read counts.
@@ -33,10 +34,13 @@ def compute_baf_task_multi(bin_snps, blocksize, max_snps_per_block, test_alpha) 
         n_snps = alts.shape[1]
 
         base_phase_table = bin_snps[["CHR", "POS"]].drop_duplicates(ignore_index=True)
+        base_phase_table["END"] = base_phase_table["POS"]
+        base_phase_table = base_phase_table.rename(columns={"POS": "START"})
+        base_phase_table["#SNPS"] = 1
 
     bafs, phases, raw_phases = _run_phasing_inference(alts, refs)
 
-    base_phase_table = build_phase_table(base_phase_table, phases, raw_phases)
+    phase_table = build_phase_table(base_phase_table, phases, raw_phases)
 
     # Compose results table
     for i, sample in enumerate(samples):
@@ -54,19 +58,8 @@ def compute_baf_task_multi(bin_snps, blocksize, max_snps_per_block, test_alpha) 
 
         # result[sample] = n_snps, cov, baf, alpha, beta
         result[sample] = ComputeBafArmResult(n_snps=n_snps, cov=cov, baf=baf, alpha=alpha, beta=beta)
-    return result
 
-
-def build_phase_table(base_phase_table, phases, raw_phases):
-    base_phase_table["haplotype_0_phase"] = phases
-    base_phase_table["haplotype_1_phase"] = 1 - phases
-    base_phase_table["haplotype_0_raw_phase_val"] = raw_phases
-    base_phase_table["haplotype_1_raw_phase_val"] = 1 - raw_phases
-    base_phase_table["haplotype_0_allele"] = "REF"
-    base_phase_table.loc[base_phase_table["haplotype_0_phase"] == 1, "haplotype_0_allele"] = "ALT"
-    base_phase_table["haplotype_1_allele"] = "ALT"
-    base_phase_table.loc[base_phase_table["haplotype_0_phase"] == 1, "haplotype_1_allele"] = "REF"
-    return base_phase_table
+    return result, phase_table
 
 
 def _run_phasing_inference(alts, refs):
