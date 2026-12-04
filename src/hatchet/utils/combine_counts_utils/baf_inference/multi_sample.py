@@ -7,7 +7,12 @@ from hatchet.utils.combine_counts_utils.baf_inference import ComputeBafArmResult
 from hatchet.utils.combine_counts_utils.baf_inference.shared import perform_phasing_preproc, build_phase_table
 
 
-def compute_baf_task_multi(bin_snps, blocksize, max_snps_per_block, test_alpha) -> tuple[dict[str, ComputeBafArmResult], pd.DataFrame]:
+def compute_baf_task_multi(
+    bin_snps,
+    blocksize,
+    max_snps_per_block,
+    test_alpha,
+) -> tuple[dict[str, ComputeBafArmResult], pd.DataFrame]:
     """
     Estimates the BAF for the bin containing exactly <bin_snps> SNPs.
     <bin_snps> is a dataframe with at least ALT and REF columns containing read counts.

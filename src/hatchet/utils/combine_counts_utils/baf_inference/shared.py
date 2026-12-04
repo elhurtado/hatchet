@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 @dataclass(slots=True, frozen=True)
 class PhasingResult:
-    blocks: list[list[int]|np.ndarray[tuple[int], np.dtype[np.int_]]]
+    blocks: list[list[int] | np.ndarray[tuple[int], np.dtype[np.int_]]]
     singletons: set[int]
     orphans: set[int]
 
@@ -335,7 +335,7 @@ def phase_blocks_sequential(df: pd.DataFrame, blocksize=50e3, max_snps_per_block
     return PhasingResult(blocks=blocks, singletons=singletons, orphans=orphans)
 
 
-def collapse_blocks(df: pd.DataFrame, phase_data: PhasingResult, chromosome: int|str):
+def collapse_blocks(df: pd.DataFrame, phase_data: PhasingResult, chromosome: int | str):
     ### Construct blocked 1-bed table
     # First, merge blocks for those SNPs that are in the same block
 
@@ -344,15 +344,15 @@ def collapse_blocks(df: pd.DataFrame, phase_data: PhasingResult, chromosome: int
     blocks = phase_data.blocks
 
     col_order = [
-            "CHR",
-            "START",
-            "END",
-            "SAMPLE",
-            "ALT",
-            "REF",
-            "TOTAL",
-            "#SNPS",
-        ]
+        "CHR",
+        "START",
+        "END",
+        "SAMPLE",
+        "ALT",
+        "REF",
+        "TOTAL",
+        "#SNPS",
+    ]
 
     orphans_df_list = []
     flip_mask = df["FLIP"] > 0
@@ -374,14 +374,16 @@ def collapse_blocks(df: pd.DataFrame, phase_data: PhasingResult, chromosome: int
         for block in blocks:
             block_df: pd.DataFrame = sample_df.iloc[block]
 
-            record = {"CHR": chromosome,
-                      "START": block_df["POS"].min(),
-                      "END": block_df["POS"].max(),
-                      "SAMPLE": sample,
-                      "ALT": block_df["phased_alt"].sum(),
-                      "REF": block_df["phased_ref"].sum(),
-                      "TOTAL": block_df["TOTAL"].sum(),
-                      "#SNPS": len(block_df)}
+            record = {
+                "CHR": chromosome,
+                "START": block_df["POS"].min(),
+                "END": block_df["POS"].max(),
+                "SAMPLE": sample,
+                "ALT": block_df["phased_alt"].sum(),
+                "REF": block_df["phased_ref"].sum(),
+                "TOTAL": block_df["TOTAL"].sum(),
+                "#SNPS": len(block_df),
+            }
             block_records.append(record)
 
     all_blocks_df = pd.DataFrame(block_records)
