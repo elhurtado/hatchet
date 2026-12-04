@@ -369,6 +369,7 @@ def collapse_blocks(df: pd.DataFrame, phase_data: PhasingResult, chromosome: int
         orphans_singletons_df["START"] = orphans_singletons_df["POS"]
         orphans_singletons_df["END"] = orphans_singletons_df["POS"]
         orphans_singletons_df = orphans_singletons_df[col_order]
+        orphans_df_list.append(orphans_singletons_df)
 
         for block in blocks:
             block_df: pd.DataFrame = sample_df.iloc[block]
@@ -382,8 +383,6 @@ def collapse_blocks(df: pd.DataFrame, phase_data: PhasingResult, chromosome: int
                       "TOTAL": block_df["TOTAL"].sum(),
                       "#SNPS": len(block_df)}
             block_records.append(record)
-
-        orphans_df_list.append(orphans_singletons_df)
 
     all_blocks_df = pd.DataFrame(block_records)
     orphans_df_list.append(all_blocks_df)
