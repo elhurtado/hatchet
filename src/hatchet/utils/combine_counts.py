@@ -3,7 +3,6 @@ from multiprocessing import get_context
 from concurrent.futures import ProcessPoolExecutor, as_completed
 import os
 import traceback
-from typing import LiteralString
 
 import numpy as np
 import pandas as pd
@@ -24,7 +23,7 @@ class CombineCountsArgs:
     baffile: str
     outfile: str
     referencefasta: str
-    sample_names: list[LiteralString]
+    sample_names: list[str]
     min_snp_reads: int
     min_total_reads: int
     use_chr: bool
@@ -47,9 +46,9 @@ def main(args=None):
     combine_counts_args = CombineCountsArgs(**args)
     sp.logArgs(args, 80)
 
-    sweet_lil_launcher = PoolLauncher(combine_counts_args)
+    run_chrom_pool_launcher = PoolLauncher(combine_counts_args)
 
-    counts_outfiles, phase_outfiles = sweet_lil_launcher.launch_that_pool()
+    counts_outfiles, phase_outfiles = run_chrom_pool_launcher.launch_that_pool()
 
     outfile = combine_counts_args.outfile
 
@@ -104,9 +103,6 @@ class PoolLauncher:
         phase_files = []
 
         if self._n_workers == 1:
-            # counts_files = [run_chromosome(*self._get_args_tuple(chrom)) for chrom in args.chromosomes]
-            # counts_files = []
-            # phase_files = []
             for chrom in args.chromosomes:
                 chrom_counts_file, chrom_phases_file = run_chromosome(*self._get_args_tuple(chrom))
                 counts_files.append(chrom_counts_file)
@@ -117,7 +113,7 @@ class PoolLauncher:
                 pool_results = {
                     pool.submit(
                         run_chromosome,
-                        *self._get_args_tuple(chrom)
+                        *self._get_args_tuple(chrom),
                     )
                     for chrom in args.chromosomes
                 }
@@ -139,23 +135,25 @@ class PoolLauncher:
         args = self._args
         chr2centro = self._chr2centro
 
-        args_tuple = (args.baffile,
-                    args.sample_names,
-                    chrom,
-                    f"{args.outfile}.{chrom}",
-                    chr2centro[chrom][0],
-                    chr2centro[chrom][1],
-                    args.min_snp_reads,
-                    args.min_total_reads,
-                    args.array,
-                    chrom.endswith(("X", "Y")),
-                    args.multisample,
-                    args.phase,
-                    args.blocksize,
-                    args.max_snps_per_block,
-                    args.test_alpha,
-                    args.use_classic_phase_filter,
-                    f"{args.outfile}.phasing_{chrom}",)
+        args_tuple = (
+            args.baffile,
+            args.sample_names,
+            chrom,
+            f"{args.outfile}.{chrom}",
+            chr2centro[chrom][0],
+            chr2centro[chrom][1],
+            args.min_snp_reads,
+            args.min_total_reads,
+            args.array,
+            chrom.endswith(("X", "Y")),
+            args.multisample,
+            args.phase,
+            args.blocksize,
+            args.max_snps_per_block,
+            args.test_alpha,
+            args.use_classic_phase_filter,
+            f"{args.outfile}.phasing_{chrom}",
+        )
         return args_tuple
 
 
@@ -199,7 +197,7 @@ def correct_read_counts_per_sample(totalcounts: str, big_bb: pd.DataFrame, sampl
         big_bb["NORMAL_READS"] = (big_bb.CORRECTED_READS / big_bb.RD).astype(np.uint32)
 
 
-def delete_intermediate_chrom_files(outfiles, deleted_file_descriptor: str= "BB"):
+def delete_intermediate_chrom_files(outfiles, deleted_file_descriptor: str = "BB"):
     sp.log(
         msg=f"# Deleting intermediate chromosomal {deleted_file_descriptor} files:\n",
         level="STEP",
@@ -234,7 +232,7 @@ class ReaderOfSNPs:
         self,
         baf_file: str,
         curr_chromosome: str,
-        all_names: list[str | LiteralString],
+        all_names: list[str],
         use_og_hatchet_filter=False,
         phasefile: str | None = None,
     ):
@@ -246,7 +244,7 @@ class ReaderOfSNPs:
 
         if self.use_og_hatchet_filter:
             sp.log(
-                msg="NOTE: Classic SNP-phase filter is enabled, SNPs may include unphased SNPs, updated filter keeps only phased SNPs -- consider using it (ಠ_ಠ)\n",
+                msg="NOTE: Original SNP-phase filter is enabled, SNPs may include unphased SNPs, updated filter keeps only phased SNPs -- consider using it (ಠ_ಠ)\n",
                 level="INFO",
             )
 
@@ -270,16 +268,11 @@ class ReaderOfSNPs:
     # noinspection PyMethodMayBeStatic
     def _filter_SNPs_if_not_present_in_all_samples(self, snpsv) -> pd.DataFrame:
         num_samples = snpsv["SAMPLE"].nunique()
-
-        # if "PHASE" in snpsv.columns:
-        #     grp_cols = ["POS", "PHASE"]
-        # else:
-        grp_cols = "POS"
-
-        group_transform = snpsv.groupby(grp_cols)["SAMPLE"].transform("size")
+        group_transform = snpsv.groupby("POS")["SAMPLE"].transform("size")
         snpsv = snpsv.loc[group_transform == num_samples]
         return snpsv
 
+    # noinspection PyMethodMayBeStatic
     def _og_hatchet_filter(self, snpsv) -> tuple[pd.DataFrame, pd.DataFrame]:
         snp_counts = snpsv.pivot(index="POS", columns="SAMPLE", values="TOTAL")
         missing_pos = snp_counts.isna().any(axis=1)
@@ -423,14 +416,13 @@ def read_snps(baf_file, curr_chromosome, all_names, use_classic_phase_filter: bo
     return snp_reader.read_those_SNPs()
 
 
-def compute_baf_wrapper(bin_snps, blocksize, max_snps_per_block, test_alpha, multisample):
-    if multisample:
-        return compute_baf_task_multi(bin_snps, blocksize, max_snps_per_block, test_alpha)
-    else:
-        return compute_baf_task_single(bin_snps, blocksize, max_snps_per_block, test_alpha)
-
-
-def merge_data(bins: AdaptiveBinsResult, dfs: None | list[pd.DataFrame], bafs: list[dict[str, ComputeBafArmResult]] | None, sample_names: list[str], chromosome: str|int):
+def merge_data(
+    bins: AdaptiveBinsResult,
+    dfs: None | list[pd.DataFrame],
+    bafs: list[dict[str, ComputeBafArmResult]] | None,
+    sample_names: list[str],
+    chromosome: str | int,
+):
     """
     Merge bins data (starts, ends, total counts, RDRs) with SNP data and BAF data for each bin.
     Parameters:
@@ -457,7 +449,9 @@ def merge_data(bins: AdaptiveBinsResult, dfs: None | list[pd.DataFrame], bafs: l
                 dfs[i].POS.min(),
                 dfs[i].POS.max(),
             )
-            # snpcounts_from_df = dfs[i].pivot(index="POS", columns="SAMPLE", values="TOTAL").sum(axis=0)
+            snpcounts_from_df = dfs[i].pivot(index="POS", columns="SAMPLE", values="TOTAL").sum(axis=0)
+        else:
+            snpcounts_from_df = None
 
         for j in range(len(sample_names)):
             sample = sample_names[j]
@@ -466,15 +460,12 @@ def merge_data(bins: AdaptiveBinsResult, dfs: None | list[pd.DataFrame], bafs: l
             rdr = rdrs[j]
 
             if dfs is not None:
-                # nsnps, cov, baf, alpha, beta = bafs[i][sample]
-                # nsnps, cov, baf, alpha, beta = bafs[i][sample]
                 bafs_obj = bafs[i][sample]
                 nsnps = bafs_obj.n_snps
                 cov = bafs_obj.cov
                 baf = bafs_obj.baf
                 alpha = bafs_obj.alpha
                 beta = bafs_obj.beta
-                snpcounts_from_df = dfs[i].pivot(index="POS", columns="SAMPLE", values="TOTAL").sum(axis=0)
                 assert snpcounts_from_df[sample] == alpha + beta, (i, sample)
             else:
                 nsnps, cov, baf, alpha, beta = 0, 0, 0, 0, 0
@@ -882,7 +873,7 @@ class InferBAFRunner:
         "_all_names",
         "_blocksize",
         "_chromosome",
-        "_compute_baf_fxn"
+        "_compute_baf_fxn",
     )
 
     def __init__(
@@ -912,15 +903,12 @@ class InferBAFRunner:
         else:
             self._compute_baf_fxn = compute_baf_task_single
 
-    def infer_arm_baf(self, arm_bins: AdaptiveBinsResult | None, chrom_arm: str) -> tuple[pd.DataFrame | None, pd.DataFrame | None]:
+    def infer_arm_baf(
+        self, arm_bins: AdaptiveBinsResult | None, chrom_arm: str
+    ) -> tuple[pd.DataFrame | None, pd.DataFrame | None]:
 
         if arm_bins is None:
             return None, None
-
-        bin_starts = arm_bins.starts
-        bin_ends = arm_bins.ends
-        snpsv = self._snpsv
-        # Partition SNPs for BAF inference
 
         sp.log(
             msg=f"Computing BAF for {self._chromosome} {chrom_arm} arm\n",
@@ -934,14 +922,7 @@ class InferBAFRunner:
             bafs_arm = None
             arm_phase_df = None
         else:
-            dfs_arm = [snpsv.loc[snpsv["POS"].between(bin_starts[i], bin_ends[i])] for i in range(len(bin_starts))]
-
-            if len(dfs_arm) > 1:
-                for i in range(len(dfs_arm)):
-                    assert np.all(
-                        dfs_arm[i].pivot(index="POS", columns="SAMPLE", values="TOTAL").sum(axis=0)
-                        >= self._min_snp_reads
-                    ), i
+            dfs_arm = self._partition_snps_into_bins(arm_bins)
 
             bafs_arm = []
             phase_df_list = []
@@ -962,6 +943,20 @@ class InferBAFRunner:
         self._correct_haplotype_switches(bb_arm, chrom_arm)
 
         return bb_arm, arm_phase_df
+
+    def _partition_snps_into_bins(self, arm_bins) -> list[pd.DataFrame]:
+        bin_starts = arm_bins.starts
+        bin_ends = arm_bins.ends
+        snpsv = self._snpsv
+        # Partition SNPs for BAF inference
+        dfs_arm = [snpsv.loc[snpsv["POS"].between(bin_starts[i], bin_ends[i])] for i in range(len(bin_starts))]
+
+        if len(dfs_arm) > 1:
+            for i in range(len(dfs_arm)):
+                assert np.all(
+                    dfs_arm[i].pivot(index="POS", columns="SAMPLE", values="TOTAL").sum(axis=0) >= self._min_snp_reads
+                ), i
+        return dfs_arm
 
     def _correct_haplotype_switches(self, bb_arm, chrom_arm):
         bafs_arm = bb_arm.pivot(index=["#CHR", "START"], columns="SAMPLE", values="BAF").to_numpy()
