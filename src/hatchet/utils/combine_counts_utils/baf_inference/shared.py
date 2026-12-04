@@ -354,13 +354,14 @@ def collapse_blocks(df: pd.DataFrame, phase_data: PhasingResult, chromosome: int
             "#SNPS",
         ]
 
-    sample_df_list = []
+    orphans_df_list = []
     flip_mask = df["FLIP"] > 0
     df["phased_alt"] = df["ALT"]
     df.loc[flip_mask, "phased_alt"] = df["REF"]
     df["phased_ref"] = df["REF"]
     df.loc[flip_mask, "phased_ref"] = df["ALT"]
 
+    block_records = []
     for sample, sample_df in df.groupby("SAMPLE"):
 
         orphans_singletons_df = sample_df.iloc[singletons_orphans_arr]
@@ -369,7 +370,6 @@ def collapse_blocks(df: pd.DataFrame, phase_data: PhasingResult, chromosome: int
         orphans_singletons_df["END"] = orphans_singletons_df["POS"]
         orphans_singletons_df = orphans_singletons_df[col_order]
 
-        block_records = []
         for block in blocks:
             block_df: pd.DataFrame = sample_df.iloc[block]
 
@@ -383,11 +383,11 @@ def collapse_blocks(df: pd.DataFrame, phase_data: PhasingResult, chromosome: int
                       "#SNPS": len(block_df)}
             block_records.append(record)
 
-        all_blocks_df = pd.DataFrame(block_records)
-        sample_blocks_df = pd.concat([all_blocks_df, orphans_singletons_df], ignore_index=True)
-        sample_df_list.append(sample_blocks_df)
+        orphans_df_list.append(orphans_singletons_df)
 
-    ret_df = pd.concat(sample_df_list, ignore_index=True)
+    all_blocks_df = pd.DataFrame(block_records)
+    orphans_df_list.append(all_blocks_df)
+    ret_df = pd.concat(orphans_df_list, ignore_index=True)
     ret_df = ret_df[col_order]
     ret_df = ret_df.sort_values(by=["CHR", "START", "SAMPLE"], ignore_index=True)
     return ret_df
