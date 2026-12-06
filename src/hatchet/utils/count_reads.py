@@ -1,8 +1,6 @@
 import sys
 import os
 from abc import ABCMeta, abstractmethod
-from multiprocessing import Pool
-import subprocess as sp
 import numpy as np
 import gzip
 import subprocess
@@ -44,17 +42,81 @@ class CountReadsArgs:
         self.names = [names[0]] + list(tnames)
 
 
-# count_chromosome(ch, outdir, samtools, bam, sample_name, readquality, compression_level=6)
-
 class BasePoolLauncher(metaclass=ABCMeta):
     __slots__ = "_args", "_n_workers"
 
     def __init__(self, count_reads_args: CountReadsArgs):
         self._args = count_reads_args
+        self._n_workers = self._compute_num_workers()
 
     @abstractmethod
     def launch_that_pool(self):
         pass
+
+    @abstractmethod
+    def _compute_num_workers(self) -> int:
+        pass
+
+    # noinspection PyMethodMayBeStatic
+    def _generic_futures_handling_no_result(self, pool, pool_results):
+        for future in as_completed(pool_results):
+            exception = future.exception()
+
+            if exception is not None:
+                pool.shutdown(wait=False, cancel_futures=True)
+                raise exception
+
+            pool_results.remove(future)
+            del future
+
+
+class MosdepthPoolLauncher(BasePoolLauncher):
+    __slots__ = ()
+
+    def _compute_num_workers(self) -> int:
+        args = self._args
+        num_workers = min(args.processes, len(args.bams))
+        return num_workers
+
+    def _compute_threads_per_task(self) -> list[int]:
+        processes = self._args.processes
+        num_bams = len(self._args.bams)
+        n_workers_mosdepth = self._n_workers
+
+        if processes > num_bams:
+            base = min(int(processes / n_workers_mosdepth), 4)
+            threads_per_task = [base] * num_bams
+
+            if base < 4:
+                remainder = processes % n_workers_mosdepth
+                i = 0
+                while remainder > 0:
+                    threads_per_task[i] += 1
+                    i += 1
+                    remainder -= 1
+        else:
+            threads_per_task = [1] * num_bams
+
+        return threads_per_task
+
+    def launch_that_pool(self):
+        args = self._args
+        threads_per_task = self._compute_threads_per_task()
+
+        with ProcessPoolExecutor(max_workers=self._n_workers, mp_context=get_context("spawn")) as pool:
+            pool_results = {
+                pool.submit(run_mosdepth,
+                            args.outdir,
+                            sample_name,
+                            bam,
+                            num_threads,
+                            args.mosdepth,
+                            args.readquality,
+                            )
+                for bam, sample_name, num_threads in zip(args.bams, args.names, threads_per_task)
+            }
+
+            self._generic_futures_handling_no_result(pool, pool_results)
 
 
 class SamtoolsPoolLauncher(BasePoolLauncher):
@@ -63,9 +125,12 @@ class SamtoolsPoolLauncher(BasePoolLauncher):
 
     def __init__(self, count_reads_args: CountReadsArgs):
         super().__init__(count_reads_args)
-        bams = count_reads_args.bams
-        self._n_workers = min(count_reads_args.processes, len(bams) * len(count_reads_args.chromosomes))
-        self._bam_name_dict = dict(zip(bams, count_reads_args.names))
+        self._bam_name_dict = dict(zip(count_reads_args.bams, count_reads_args.names))
+
+    def _compute_num_workers(self) -> int:
+        args = self._args
+        num_workers = min(args.processes, len(args.bams) * len(args.chromosomes))
+        return num_workers
 
     def launch_that_pool(self):
         args = self._args
@@ -87,140 +152,87 @@ class SamtoolsPoolLauncher(BasePoolLauncher):
                 for bam, chromosome in product(args.bams, args.chromosomes)
             }
 
-            for future in as_completed(pool_results):
-                exception = future.exception()
+            self._generic_futures_handling_no_result(pool, pool_results)
 
-                if exception is not None:
-                    pool.shutdown(wait=False, cancel_futures=True)
-                    raise exception
 
-                pool_results.remove(future)
-                del future
+class ChromosomeArraysPoolLauncher(BasePoolLauncher):
+    __slots__ = ()
+
+    def _compute_num_workers(self) -> int:
+        n_workers = min(len(self._args.chromosomes), self._args.processes)
+        return n_workers
+
+    def launch_that_pool(self):
+        args = self._args
+        chromosomes = args.chromosomes
+
+        chr2centro = load_centromere_table(chromosomes, args.refversion, args.use_chr)
+
+        with ProcessPoolExecutor(max_workers=self._n_workers, mp_context=get_context("spawn")) as pool:
+            pool_results = {
+                pool.submit(run_chromosome,
+                            args.outdir,
+                            args.names,
+                            chromosome,
+                            chr2centro[chromosome][0],
+                            chr2centro[chromosome][1],
+                            args.baf_file,
+                            args.tabix
+                            )
+                for chromosome in chromosomes
+            }
+
+            self._generic_futures_handling_no_result(pool, pool_results)
 
 
 def main(args=None):
     log(msg="# Parsing and checking input arguments\n", level="STEP")
     args = parse_count_reads_args(args)
-    count_reads_args = CountReadsArgs(**args)
     logArgs(args, 80)
+    count_reads_args = CountReadsArgs(**args)
 
-    bams = args["bams"]
-    names = args["names"]
-
-    tbams, tnames = zip(*sorted(zip(*(bams[1:], names[1:])), key=lambda x: x[1]))
-    bams = [bams[0]] + list(tbams)
-    names = [names[0]] + list(tnames)
-
-    chromosomes = args["chromosomes"]
-    samtools = args["samtools"]
-    processes = args["j"]
-    outdir = args["outdir"]
-    mosdepth = args["mosdepth"]
-    tabix = args["tabix"]
-    readquality = args["readquality"]
-
-    if len(check_array_files(outdir, chromosomes)) == 0:
+    if len(check_array_files(count_reads_args.outdir, count_reads_args.chromosomes)) == 0:
         log(
             msg="# Found all array files, skipping to total read counting. \n",
             level="STEP",
         )
     else:
-        if len(check_counts_files(outdir, chromosomes, names)) == 0:
+        if len(check_counts_files(count_reads_args.outdir, count_reads_args.chromosomes, count_reads_args.names)) == 0:
             log(
                 msg="# Found all count files, skipping to forming arrays\n",
                 level="STEP",
             )
 
         else:
-            # params = zip(
-            #     np.repeat(chromosomes, len(bams)),
-            #     [outdir] * len(bams) * len(chromosomes),
-            #     [samtools] * len(bams) * len(chromosomes),
-            #     bams * len(chromosomes),
-            #     names * len(chromosomes),
-            #     [readquality] * len(bams) * len(chromosomes),
-            # )
-            #
-            # n_workers_samtools = min(processes, len(bams) * len(chromosomes))
-            # with Pool(n_workers_samtools) as p:  # divide by 2 because each worker starts 2 processes
-            #     p.map(count_chromosome_wrapper, params)
             samtools_launcher = SamtoolsPoolLauncher(count_reads_args)
             samtools_launcher.launch_that_pool()
 
-            n_workers_mosdepth = min(processes, len(bams))
+            mosdepth_launcher = MosdepthPoolLauncher(count_reads_args)
+            mosdepth_launcher.launch_that_pool()
 
-            # compute number of decompression threads to use for each call to mosdepth
-            if processes > len(bams):
-                base = min(int(processes / n_workers_mosdepth), 4)
-                threads_per_task = [base] * len(bams)
-
-                if base < 4:
-                    remainder = processes % n_workers_mosdepth
-                    i = 0
-                    while remainder > 0:
-                        threads_per_task[i] += 1
-                        i += 1
-                        remainder -= 1
-            else:
-                threads_per_task = [1] * len(bams)
-
-            # Note: These function calls are the only section that uses mosdepth
-            mosdepth_params = [
-                (
-                    outdir,
-                    names[i],
-                    bams[i],
-                    threads_per_task[i],
-                    mosdepth,
-                    readquality,
-                )
-                for i in range(len(bams))
-            ]
-            with Pool(n_workers_mosdepth) as p:
-                p.map(mosdepth_wrapper, mosdepth_params)
-
-            if len(check_counts_files(outdir, chromosomes, names)) > 0:
+            if len(check_counts_files(count_reads_args.outdir, count_reads_args.chromosomes, count_reads_args.names)) > 0:
                 raise ValueError(error("Missing some counts files!"))
 
-        ### Aggregate count files into count arrays for adaptive binning ###
-        n_workers = min(len(chromosomes), processes)
-        chr2centro = load_centromere_table(chromosomes, args["refversion"], args["use_chr"])
-
         # Use Tabix to index per-position coverage bed files for each sample
-        for name in names:
-            perpos_file = os.path.join(outdir, name + ".per-base.bed.gz")
-            subprocess.run([tabix, "-f", perpos_file])
+        for name in count_reads_args.names:
+            perpos_file = os.path.join(count_reads_args.outdir, name + ".per-base.bed.gz")
+            subprocess.run([count_reads_args.tabix, "-f", perpos_file])
 
-        # form parameters for each worker
-        params = [
-            (
-                outdir,
-                names,
-                ch,
-                chr2centro[ch][0],
-                chr2centro[ch][1],
-                args["baf_file"],
-                tabix,
-            )
-            for ch in chromosomes
-        ]
+        chrom_arrays_launcher = ChromosomeArraysPoolLauncher(count_reads_args)
+        chrom_arrays_launcher.launch_that_pool()
 
-        # dispatch workers
-        with Pool(n_workers) as p:
-            p.map(run_chromosome_wrapper, params)
+        np.savetxt(os.path.join(count_reads_args.outdir, "samples.txt"), count_reads_args.names, fmt="%s")
 
-        np.savetxt(os.path.join(outdir, "samples.txt"), names, fmt="%s")
-
-        if len(check_array_files(outdir, chromosomes)) > 0:
+        if len(check_array_files(count_reads_args.outdir, count_reads_args.chromosomes)) > 0:
             raise ValueError(error("Missing some output arrays!"))
         else:
             log(
                 msg="# Array forming completed successfully, removing intermediate count files. \n",
                 level="STEP",
             )
-            [os.remove(f) for f in expected_counts_files(outdir, chromosomes, names)]
+            [os.remove(f) for f in expected_counts_files(count_reads_args.outdir, count_reads_args.chromosomes, count_reads_args.names)]
 
-    totals_file = os.path.join(outdir, "total.tsv")
+    totals_file = os.path.join(count_reads_args.outdir, "total.tsv")
     if os.path.exists(totals_file):
         log(msg="# Found total reads file, exiting. \n", level="STEP")
         return
@@ -231,15 +243,16 @@ def main(args=None):
             level="STEP",
         )
         total_counts = tc.tcount(
-            samtools=samtools,
-            samples=[(bams[i], names[i]) for i in range(len(names))],
-            chromosomes=chromosomes,
-            num_workers=processes,
-            q=readquality,
+            samtools=count_reads_args.samtools,
+            # samples=[(bams[i], names[i]) for i in range(len(names))],
+            samples=list(zip(count_reads_args.bams, count_reads_args.names)),
+            chromosomes=count_reads_args.chromosomes,
+            num_workers=count_reads_args.processes,
+            q=count_reads_args.readquality,
         )
 
         try:
-            total = {name: sum(total_counts[name, chromosome] for chromosome in chromosomes) for name in names}
+            total = {name: sum(total_counts[name, chromosome] for chromosome in count_reads_args.chromosomes) for name in count_reads_args.names}
         except KeyError:
             raise KeyError(error("Either a chromosome or a sample has not been considered in the total counting!"))
 
@@ -248,7 +261,7 @@ def main(args=None):
             level="STEP",
         )
         with open(totals_file, "w") as f:
-            for name in names:
+            for name in count_reads_args.names:
                 f.write("{}\t{}\n".format(name, total[name]))
 
 
@@ -272,7 +285,7 @@ def run_mosdepth(outdir, sample_name, bam, threads, mosdepth, readquality):
         )
         sys.stderr.flush()
 
-        md = sp.run(
+        md = subprocess.run(
             [
                 mosdepth,
                 "-t",
@@ -291,23 +304,23 @@ def run_mosdepth(outdir, sample_name, bam, threads, mosdepth, readquality):
         raise e
 
 
-def count_chromosome(ch, outdir, samtools, bam, sample_name, readquality, compression_level=6):
+def count_chromosome(chromosome, outdir, samtools, bam, sample_name, readquality, compression_level=6):
     try:
-        outfile = os.path.join(outdir, f"{sample_name}.{ch}.starts")
+        outfile = os.path.join(outdir, f"{sample_name}.{chromosome}.starts")
         if os.path.exists(outfile):
             log(
-                f"Skipping sample {sample_name} chromosome {ch} (output file exists)\n",
+                f"Skipping sample {sample_name} chromosome {chromosome} (output file exists)\n",
                 level="STEP",
             )
             return
 
-        log(f"Sample {sample_name} -- Starting chromosome {ch}\n", level="STEP")
+        log(f"Sample {sample_name} -- Starting chromosome {chromosome}\n", level="STEP")
         sys.stderr.flush()
 
         # Get start positions
-        st = sp.Popen((samtools, "view", "-q", str(readquality), bam, ch), stdout=sp.PIPE)
-        cut = sp.Popen(("cut", "-f", "4"), stdin=st.stdout, stdout=sp.PIPE)
-        gzip_sub_proc = sp.Popen(
+        st = subprocess.Popen((samtools, "view", "-q", str(readquality), bam, chromosome), stdout=subprocess.PIPE)
+        cut = subprocess.Popen(("cut", "-f", "4"), stdin=st.stdout, stdout=subprocess.PIPE)
+        gzip_sub_proc = subprocess.Popen(
             ("gzip", "-{}".format(compression_level)),
             stdin=cut.stdout,
             stdout=open(outfile + ".gz", "w"),
@@ -320,7 +333,7 @@ def count_chromosome(ch, outdir, samtools, bam, sample_name, readquality, compre
         if cut.returncode != 0:
             raise ValueError("cut subprocess returned nonzero value: {}".format(cut.returncode))
 
-        log(f"Sample {sample_name} -- Done chromosome {ch}\n", level="STEP")
+        log(f"Sample {sample_name} -- Done chromosome {chromosome}\n", level="STEP")
 
     except Exception as e:
         log("Exception in countPos: {}\n".format(e), level="ERROR")
