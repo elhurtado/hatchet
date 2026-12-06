@@ -3,7 +3,6 @@ import os
 from multiprocessing import Pool
 import subprocess as sp
 import numpy as np
-import pandas as pd
 import gzip
 import subprocess
 import traceback
@@ -220,14 +219,14 @@ def count_chromosome(ch, outdir, samtools, bam, sample_name, readquality, compre
         # Get start positions
         st = sp.Popen((samtools, "view", "-q", str(readquality), bam, ch), stdout=sp.PIPE)
         cut = sp.Popen(("cut", "-f", "4"), stdin=st.stdout, stdout=sp.PIPE)
-        gzip = sp.Popen(
+        gzip_sub_proc = sp.Popen(
             ("gzip", "-{}".format(compression_level)),
             stdin=cut.stdout,
             stdout=open(outfile + ".gz", "w"),
         )
         st.wait()
         cut.wait()
-        gzip.wait()
+        gzip_sub_proc.wait()
         if st.returncode != 0:
             raise ValueError("samtools subprocess returned nonzero value: {}".format(st.returncode))
         if cut.returncode != 0:
@@ -445,12 +444,12 @@ def run_chromosome_wrapper(param):
     run_chromosome(*param)
 
 
-def expected_counts_files(dcounts, chrs, all_names):
+def expected_counts_files(dcounts, all_chromosomes, all_names):
     expected = []
 
-    for chr in chrs:
+    for chromosome in all_chromosomes:
         for name in all_names:
-            fname = os.path.join(dcounts, ".".join([name, chr, "starts.gz"]))
+            fname = os.path.join(dcounts, ".".join([name, chromosome, "starts.gz"]))
             expected.append(fname)
 
     # mosdepth output
@@ -474,25 +473,25 @@ def check_counts_files(dcounts, chrs, all_names):
     return [a for a in expected_counts_files(dcounts, chrs, all_names) if not os.path.exists(a)]
 
 
-def expected_arrays(darray, chrs):
+def expected_arrays(darray, all_chromosomes):
     expected = []
     # formArray (abin/<chr>.<total/thresholds> files))
 
     fname = os.path.join(darray, "samples.txt")
     expected.append(fname)
 
-    for ch in chrs:
-        fname = os.path.join(darray, f"{ch}.total.gz")
+    for chromosome in all_chromosomes:
+        fname = os.path.join(darray, f"{chromosome}.total.gz")
         expected.append(fname)
 
-        fname = os.path.join(darray, f"{ch}.thresholds.gz")
+        fname = os.path.join(darray, f"{chromosome}.thresholds.gz")
         expected.append(fname)
 
     return expected
 
 
-def check_array_files(darray, chrs):
-    return [a for a in expected_arrays(darray, chrs) if not os.path.exists(a)]
+def check_array_files(darray, all_chromosomes):
+    return [a for a in expected_arrays(darray, all_chromosomes) if not os.path.exists(a)]
 
 
 if __name__ == "__main__":
