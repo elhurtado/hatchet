@@ -11,7 +11,7 @@ import traceback
 from hatchet.utils.ArgParsing import parse_count_reads_args
 from hatchet.utils.Supporting import log, logArgs, error
 import hatchet.utils.TotalCounting as tc
-from hatchet.utils.count_utils import load_centromere_table
+from hatchet.utils.count_utils import load_centromere_table, ReaderOfSNPs
 
 
 def main(args=None):
@@ -263,76 +263,83 @@ def count_chromosome_wrapper(param):
     count_chromosome(*param)
 
 
-def read_snps(baf_file, ch, all_names):
+def read_snps(baf_file, chromosome, all_names):
     """
     Read and validate SNP data for this patient (TSV table output from HATCHet deBAF.py).
     """
-    all_names = all_names[
-        1:
-    ]  # remove normal sample -- not looking for SNP counts from normal
+    snp_reader = ReaderOfSNPs(baf_file, chromosome, all_names)
+    return snp_reader.read_those_SNPs()
 
-    # Read in HATCHet BAF table
-    all_snps = pd.read_table(
-        baf_file,
-        names=["CHR", "POS", "SAMPLE", "REF", "ALT"],
-        dtype={
-            "CHR": object,
-            "POS": np.uint32,
-            "SAMPLE": object,
-            "ALT": np.uint32,
-            "REF": np.uint32,
-        },
-    )
-
-    # Keep only SNPs on this chromosome
-    snps = all_snps[all_snps.CHR == ch].sort_values(by=["POS", "SAMPLE"])
-    snps = snps.reset_index(drop=True)
-
-    if len(snps) == 0:
-        raise ValueError(
-            error(
-                f"Chromosome {ch} not found in SNPs file (chromosomes in file: {all_snps.CHR.unique()})"
-            )
-        )
-
-    n_samples = len(all_names)
-    if n_samples != len(snps.SAMPLE.unique()):
-        raise ValueError(
-            error(
-                f"Expected {n_samples} samples, found {len(snps.SAMPLE.unique())} samples in SNPs file."
-            )
-        )
-
-    if set(all_names) != set(snps.SAMPLE.unique()):
-        raise ValueError(
-            error(
-                f"Expected sample names did not match sample names in SNPs file.\n\
-                Expected: {sorted(all_names)}\n  Found:{sorted(snps.SAMPLE.unique())}"
-            )
-        )
-
-    # Add total counts column
-    snpsv = snps.copy()
-    snpsv["TOTAL"] = snpsv.ALT + snpsv.REF
-
-    # Create counts array and find SNPs that are not present in all samples
-    snp_counts = snpsv.pivot(index="POS", columns="SAMPLE", values="TOTAL")
-    missing_pos = snp_counts.isna().any(axis=1)
-
-    # Remove SNPs that are absent in any sample
-    snp_counts = snp_counts.dropna(axis=0)
-    snpsv = snpsv[~snpsv.POS.isin(missing_pos[missing_pos].index)]
-
-    # Pivot table for dataframe should match counts array and have no missing entries
-    check_pivot = snpsv.pivot(index="POS", columns="SAMPLE", values="TOTAL")
-    assert np.array_equal(check_pivot, snp_counts), "SNP file reading failed"
-    assert not np.any(check_pivot.isna()), "SNP file reading failed"
-    assert np.array_equal(all_names, list(snp_counts.columns)), (
-        all_names,
-        list(snp_counts.columns),
-    )  # make sure that sample order is the same
-
-    return np.array(snp_counts.index), np.array(snp_counts), snpsv
+# def read_snps(baf_file, ch, all_names):
+#     """
+#     Read and validate SNP data for this patient (TSV table output from HATCHet deBAF.py).
+#     """
+#     all_names = all_names[
+#         1:
+#     ]  # remove normal sample -- not looking for SNP counts from normal
+#
+#     # Read in HATCHet BAF table
+#     all_snps = pd.read_table(
+#         baf_file,
+#         names=["CHR", "POS", "SAMPLE", "REF", "ALT"],
+#         dtype={
+#             "CHR": object,
+#             "POS": np.uint32,
+#             "SAMPLE": object,
+#             "ALT": np.uint32,
+#             "REF": np.uint32,
+#         },
+#     )
+#
+#     # Keep only SNPs on this chromosome
+#     snps = all_snps[all_snps.CHR == ch].sort_values(by=["POS", "SAMPLE"])
+#     snps = snps.reset_index(drop=True)
+#
+#     if len(snps) == 0:
+#         raise ValueError(
+#             error(
+#                 f"Chromosome {ch} not found in SNPs file (chromosomes in file: {all_snps.CHR.unique()})"
+#             )
+#         )
+#
+#     n_samples = len(all_names)
+#     if n_samples != len(snps.SAMPLE.unique()):
+#         raise ValueError(
+#             error(
+#                 f"Expected {n_samples} samples, found {len(snps.SAMPLE.unique())} samples in SNPs file."
+#             )
+#         )
+#
+#     if set(all_names) != set(snps.SAMPLE.unique()):
+#         raise ValueError(
+#             error(
+#                 f"Expected sample names did not match sample names in SNPs file.\n\
+#                 Expected: {sorted(all_names)}\n  Found:{sorted(snps.SAMPLE.unique())}"
+#             )
+#         )
+#
+#     # Add total counts column
+#     snpsv = snps.copy()
+#     snpsv["TOTAL"] = snpsv.ALT + snpsv.REF
+#
+#     # Create counts array and find SNPs that are not present in all samples
+#     snp_counts = snpsv.pivot(index="POS", columns="SAMPLE", values="TOTAL")
+#     missing_pos = snp_counts.isna().any(axis=1)
+#
+#     # Remove SNPs that are absent in any sample
+#     snp_counts = snp_counts.dropna(axis=0)
+#     snpsv = snpsv[~snpsv.POS.isin(missing_pos[missing_pos].index)]
+#
+#     # Pivot table for dataframe should match counts array and have no missing entries
+#     check_pivot = snpsv.pivot(index="POS", columns="SAMPLE", values="TOTAL")
+#     assert np.array_equal(check_pivot, snp_counts), "SNP file reading failed"
+#     assert not np.any(check_pivot.isna()), "SNP file reading failed"
+#     assert np.array_equal(all_names, list(snp_counts.columns)), (
+#         all_names,
+#         list(snp_counts.columns),
+#     )  # make sure that sample order is the same
+#
+#     return np.array(snp_counts.index), np.array(snp_counts), snpsv
 
 
 def form_counts_array(
