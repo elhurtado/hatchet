@@ -3,7 +3,6 @@ from multiprocessing import get_context
 from concurrent.futures import ProcessPoolExecutor, as_completed
 import os
 import traceback
-
 import numpy as np
 import pandas as pd
 from numpy.typing import NDArray
@@ -14,7 +13,7 @@ from hatchet.utils.combine_counts_utils.adaptive_binner import AdaptiveBinner, A
 from hatchet.utils.combine_counts_utils.baf_inference import ComputeBafArmResult
 from hatchet.utils.combine_counts_utils.baf_inference.multi_sample import compute_baf_task_multi
 from hatchet.utils.combine_counts_utils.baf_inference.single_sample import compute_baf_task_single
-from hatchet.utils.count_utils import load_centromere_table
+from hatchet.utils.count_utils import load_centromere_table, ReaderOfSNPs
 from hatchet.utils.rd_gccorrect import rd_gccorrect
 
 
@@ -225,192 +224,11 @@ def merge_processed_chrom_bb_tables(outfiles) -> pd.DataFrame:
     return big_bb
 
 
-class ReaderOfSNPs:
-    __slots__ = "all_names", "baf_file", "curr_chromosome", "phasefile", "use_og_hatchet_filter"
-
-    def __init__(
-        self,
-        baf_file: str,
-        curr_chromosome: str,
-        all_names: list[str],
-        use_updated_phase_filter=False,
-        phasefile: str | None = None,
-    ):
-        self.all_names = all_names[1:]
-        self.baf_file = baf_file
-        self.curr_chromosome = curr_chromosome
-        self.phasefile = phasefile
-        self.use_og_hatchet_filter: bool = not use_updated_phase_filter
-
-        if self.use_og_hatchet_filter:
-            sp.log(
-                msg="NOTE: Original SNP-phase filter is enabled, SNPs may include unphased SNPs, updated filter keeps only phased SNPs -- consider using it (ಠ_ಠ)\n",
-                level="INFO",
-            )
-
-    def read_those_SNPs(self) -> tuple[NDArray, NDArray, pd.DataFrame]:
-
-        snpsv = self.load_snp_allele_counts()
-
-        if self.phasefile is not None:
-            snpsv = self._keep_only_phased_SNPs(snpsv)
-
-        if self.use_og_hatchet_filter:
-            snpsv, snp_counts = self._og_hatchet_filter(snpsv)
-        else:
-            snpsv = self._filter_SNPs_if_not_present_in_all_samples(snpsv)
-            snp_counts = snpsv.pivot(index="POS", columns="SAMPLE", values="TOTAL")
-
-        self._validate_snp_counts(snp_counts)
-
-        return snp_counts.index.to_numpy(), snp_counts.to_numpy(), snpsv
-
-    # noinspection PyMethodMayBeStatic
-    def _filter_SNPs_if_not_present_in_all_samples(self, snpsv) -> pd.DataFrame:
-        num_samples = snpsv["SAMPLE"].nunique()
-        group_transform = snpsv.groupby("POS")["SAMPLE"].transform("size")
-        snpsv = snpsv.loc[group_transform == num_samples]
-        return snpsv
-
-    # noinspection PyMethodMayBeStatic
-    def _og_hatchet_filter(self, snpsv) -> tuple[pd.DataFrame, pd.DataFrame]:
-        snp_counts = snpsv.pivot(index="POS", columns="SAMPLE", values="TOTAL")
-        missing_pos = snp_counts.isna().any(axis=1)
-        snp_counts = snp_counts.dropna(axis=0)
-        snpsv = snpsv.loc[~snpsv["POS"].isin(missing_pos[missing_pos].index)]
-        return snpsv, snp_counts
-
-    def _keep_only_phased_SNPs(self, snpsv) -> pd.DataFrame:
-        phases = self._build_phase_table()
-        how_merge = "inner"
-        if self.use_og_hatchet_filter:
-            how_merge = "left"
-        snpsv = pd.merge(snpsv, phases, on=["CHR", "POS"], how=how_merge)
-        return snpsv
-
-    def _validate_snp_counts(self, snp_counts):
-        assert not snp_counts.isna().to_numpy().any(), "SNP file reading failed"
-
-        actual_sample_order = list(snp_counts.columns)
-        expected_sample_order = self.all_names
-
-        assert np.array_equal(
-            expected_sample_order, actual_sample_order
-        ), f"{expected_sample_order} vs. {actual_sample_order}"
-
-    def load_snp_allele_counts(self) -> pd.DataFrame:
-
-        all_names = self.all_names
-
-        all_snps = pd.read_table(
-            self.baf_file,
-            names=["CHR", "POS", "SAMPLE", "ALT", "REF"],
-            dtype={
-                "CHR": "category",
-                "POS": np.uint32,
-                "SAMPLE": "category",
-                "ALT": np.uint32,
-                "REF": np.uint32,
-            },
-        )
-
-        snps = all_snps.loc[all_snps["CHR"] == self.curr_chromosome]
-
-        self._validate_baf_snps(all_names, all_snps, snps)
-
-        snps["SAMPLE"] = snps["SAMPLE"].cat.reorder_categories(all_names, ordered=True)
-        snps = snps.sort_values(by=["POS", "SAMPLE"], ignore_index=True)
-        snps["TOTAL"] = snps["ALT"] + snps["REF"]
-
-        return snps
-
-    def _validate_baf_snps(self, all_names, all_snps, snps):
-        if len(snps) == 0:
-            raise ValueError(
-                sp.error(
-                    f"Chromosome {self.curr_chromosome} not found in SNPs file (chromosomes in file: {all_snps.CHR.unique()})"
-                )
-            )
-
-        n_samples = len(all_names)
-        if n_samples != len(snps.SAMPLE.unique()):
-            raise ValueError(
-                sp.error(f"Expected {n_samples} samples, found {len(snps.SAMPLE.unique())} samples in SNPs file.")
-            )
-
-        if set(all_names) != set(snps.SAMPLE.unique()):
-            raise ValueError(sp.error(f"Expected sample names did not match sample names in SNPs file.\n\
-                    Expected: {sorted(all_names)}\n  Found:{sorted(snps.SAMPLE.unique())}"))
-
-    def _build_phase_table(
-        self,
-    ) -> pd.DataFrame:
-
-        if self.phasefile is None:
-            raise ValueError(" Naughty lil' coder, this (phase) file doesn't exist! (╯°□°)╯︵ ┻━┻\n")
-
-        phases = pd.read_table(
-            self.phasefile,
-            comment="#",
-            names=["CHR", "POS", "ID", "REF", "ALT", "QUAL", "FILTER", "INFO", "FORMAT", "PHASE"],
-            usecols=["CHR", "POS", "FORMAT", "PHASE"],
-            quoting=3,
-            low_memory=False,
-            dtype={"CHR": "category", "PHASE": "string", "POS": np.uint32, "FORMAT": "category"},
-        )
-
-        phases = phases.loc[phases["CHR"] == self.curr_chromosome]
-
-        phases = self._parse_phase_column(phases)
-
-        phases["FLIP"] = (phases["PHASE"] == "1|0").astype(np.int8)
-        phases["NOFLIP"] = (phases["PHASE"] == "0|1").astype(np.int8)
-
-        # Drop entries without phasing output
-        phases = phases.loc[(phases["FLIP"] > 0) | (phases["NOFLIP"] > 0)]
-        phases = phases.drop_duplicates()
-        # For duplicate entries with the same (CHR, POS) but different phase, drop all
-        phases = phases.drop_duplicates(subset=["CHR", "POS"], keep=False)
-        return phases
-
-    # noinspection PyMethodMayBeStatic
-    def _parse_phase_column(self, phases: pd.DataFrame) -> pd.DataFrame:
-        phase_col = "PHASE"
-        grouped = phases.groupby("FORMAT")
-
-        df_list = []
-
-        for fmt, sub_df in grouped:
-            fmt_split = str(fmt).split(":")
-            try:
-                gt_pos = fmt_split.index("GT")
-            except ValueError as e:
-                # TODO: warning about missing GT for this chunk?
-                continue
-            phase_col_splits = sub_df[phase_col].str.split(pat=":", regex=False, expand=True)
-            sub_df[phase_col] = phase_col_splits[gt_pos]
-            sub_df = sub_df.drop(columns=["FORMAT"])
-            df_list.append(sub_df)
-
-        if len(df_list) == 0:
-            raise ValueError(
-                "Phased VCF FORMAT column has no GT value, VCF assumed to be either unphased or misconstructed"
-            )
-
-        phases = pd.concat(df_list, ignore_index=True)
-
-        valid_phase_genotypes = {"1|0", "0|1"}
-        phases = phases.loc[phases[phase_col].isin(valid_phase_genotypes)]
-        phases[phase_col] = phases[phase_col].astype("category")
-
-        return phases
-
-
 def read_snps(baf_file, curr_chromosome, all_names, use_updated_phase_filter: bool, phasefile=None):
     """
     Read and validate SNP data for this patient (TSV table output from HATCHet deBAF.py).
     """
-    snp_reader = ReaderOfSNPs(
+    snp_reader = ReaderOfPhasedSNPs(
         baf_file, curr_chromosome, all_names, phasefile=phasefile, use_updated_phase_filter=use_updated_phase_filter
     )
     return snp_reader.read_those_SNPs()
@@ -991,6 +809,133 @@ def load_chrom_reads_arrays_from_disk(arraystem, chromosome):
         dtype=np.uint32,
     )
     return complete_thresholds, total_counts
+
+
+class ReaderOfPhasedSNPs(ReaderOfSNPs):
+    __slots__ = (
+        "phasefile",
+        "use_og_hatchet_filter",
+    )
+
+    def __init__(
+        self,
+        baf_file: str,
+        curr_chromosome: str,
+        all_names: list[str],
+        use_updated_phase_filter=False,
+        phasefile: str | None = None,
+    ):
+        super().__init__(baf_file, curr_chromosome, all_names)
+        self.phasefile = phasefile
+        self.use_og_hatchet_filter: bool = not use_updated_phase_filter
+
+        if self.use_og_hatchet_filter and self.phasefile is not None:
+            sp.log(
+                msg="NOTE: Original SNP-phase filter is enabled, SNPs may include unphased SNPs, updated filter keeps only phased SNPs -- consider using it (ಠ_ಠ)\n",
+                level="INFO",
+            )
+
+    def read_those_SNPs(self) -> tuple[NDArray, NDArray, pd.DataFrame]:
+
+        snpsv = self.load_snp_allele_counts()
+
+        if self.phasefile is not None:
+            snpsv = self._keep_only_phased_SNPs(snpsv)
+
+        # if self.use_og_hatchet_filter:
+        #     snpsv, snp_counts = self._og_hatchet_filter(snpsv)
+        # else:
+        snpsv = self._filter_SNPs_if_not_present_in_all_samples(snpsv)
+        snp_counts = snpsv.pivot(index="POS", columns="SAMPLE", values="TOTAL")
+
+        self._validate_snp_counts(snp_counts)
+
+        return snp_counts.index.to_numpy(), snp_counts.to_numpy(), snpsv
+
+    def _keep_only_phased_SNPs(self, snpsv) -> pd.DataFrame:
+        phases = self._build_phase_table()
+        how_merge = "inner"
+        if self.use_og_hatchet_filter:
+            how_merge = "left"
+        snpsv = pd.merge(snpsv, phases, on=["CHR", "POS"], how=how_merge)
+        return snpsv
+
+    def _build_phase_table(self) -> pd.DataFrame:
+
+        if self.phasefile is None:
+            raise ValueError(" Naughty lil' coder, this (phase) file doesn't exist! (╯°□°)╯︵ ┻━┻\n")
+
+        phases = pd.read_table(
+            self.phasefile,
+            comment="#",
+            names=[
+                "CHR",
+                "POS",
+                "ID",
+                "REF",
+                "ALT",
+                "QUAL",
+                "FILTER",
+                "INFO",
+                "FORMAT",
+                "PHASE",
+            ],
+            usecols=["CHR", "POS", "FORMAT", "PHASE"],
+            quoting=3,
+            low_memory=False,
+            dtype={
+                "CHR": "category",
+                "PHASE": "string",
+                "POS": np.uint32,
+                "FORMAT": "category",
+            },
+        )
+
+        phases = phases.loc[phases["CHR"] == self.curr_chromosome]
+
+        phases = self._parse_phase_column(phases)
+
+        phases["FLIP"] = (phases["PHASE"] == "1|0").astype(np.int8)
+        phases["NOFLIP"] = (phases["PHASE"] == "0|1").astype(np.int8)
+
+        # Drop entries without phasing output
+        phases = phases.loc[(phases["FLIP"] > 0) | (phases["NOFLIP"] > 0)]
+        phases = phases.drop_duplicates()
+        # For duplicate entries with the same (CHR, POS) but different phase, drop all
+        phases = phases.drop_duplicates(subset=["CHR", "POS"], keep=False)
+        return phases
+
+    # noinspection PyMethodMayBeStatic
+    def _parse_phase_column(self, phases: pd.DataFrame) -> pd.DataFrame:
+        phase_col = "PHASE"
+        grouped = phases.groupby("FORMAT")
+
+        df_list = []
+
+        for fmt, sub_df in grouped:
+            fmt_split = str(fmt).split(":")
+            try:
+                gt_pos = fmt_split.index("GT")
+            except ValueError as e:
+                # TODO: warning about missing GT for this chunk?
+                continue
+            phase_col_splits = sub_df[phase_col].str.split(pat=":", regex=False, expand=True)
+            sub_df[phase_col] = phase_col_splits[gt_pos]
+            sub_df = sub_df.drop(columns=["FORMAT"])
+            df_list.append(sub_df)
+
+        if len(df_list) == 0:
+            raise ValueError(
+                "Phased VCF FORMAT column has no GT value, VCF assumed to be either unphased or misconstructed"
+            )
+
+        phases = pd.concat(df_list, ignore_index=True)
+
+        valid_phase_genotypes = {"1|0", "0|1"}
+        phases = phases.loc[phases[phase_col].isin(valid_phase_genotypes)]
+        phases[phase_col] = phases[phase_col].astype("category")
+
+        return phases
 
 
 if __name__ == "__main__":
