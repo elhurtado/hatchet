@@ -1,21 +1,107 @@
 import sys
 import os
+from abc import ABCMeta, abstractmethod
 from multiprocessing import Pool
 import subprocess as sp
 import numpy as np
 import gzip
 import subprocess
 import traceback
-
+from concurrent.futures import ProcessPoolExecutor, as_completed
+from multiprocessing import get_context
 from hatchet.utils.ArgParsing import parse_count_reads_args
 from hatchet.utils.Supporting import log, logArgs, error
 import hatchet.utils.TotalCounting as tc
 from hatchet.utils.count_utils import load_centromere_table, ReaderOfSNPs
 
+from itertools import product
+from dataclasses import dataclass, field, InitVar
+
+
+@dataclass(slots=True)
+class CountReadsArgs:
+    bams: list[str]
+    names: list[str]
+    chromosomes: list[str]
+    samtools: str
+    mosdepth: str
+    tabix: str
+    j: InitVar[int]
+    processes: int = field(init=False)
+    outdir: str
+    use_chr: bool
+    refversion: str
+    baf_file: str
+    readquality: int
+
+    def __post_init__(self, j: int):
+        self.processes = j
+
+        bams = self.bams
+        names = self.names
+        tbams, tnames = zip(*sorted(zip(*(bams[1:], names[1:])), key=lambda x: x[1]))
+        self.bams = [bams[0]] + list(tbams)
+        self.names = [names[0]] + list(tnames)
+
+
+# count_chromosome(ch, outdir, samtools, bam, sample_name, readquality, compression_level=6)
+
+class BasePoolLauncher(metaclass=ABCMeta):
+    __slots__ = "_args", "_n_workers"
+
+    def __init__(self, count_reads_args: CountReadsArgs):
+        self._args = count_reads_args
+
+    @abstractmethod
+    def launch_that_pool(self):
+        pass
+
+
+class SamtoolsPoolLauncher(BasePoolLauncher):
+
+    __slots__ = "_bam_name_dict"
+
+    def __init__(self, count_reads_args: CountReadsArgs):
+        super().__init__(count_reads_args)
+        bams = count_reads_args.bams
+        self._n_workers = min(count_reads_args.processes, len(bams) * len(count_reads_args.chromosomes))
+        self._bam_name_dict = dict(zip(bams, count_reads_args.names))
+
+    def launch_that_pool(self):
+        args = self._args
+        outdir = args.outdir
+        samtools = args.samtools
+        readquality = args.readquality
+        bam_name_dict = self._bam_name_dict
+
+        with ProcessPoolExecutor(max_workers=self._n_workers, mp_context=get_context("spawn")) as pool:
+            pool_results = {
+                pool.submit(count_chromosome,
+                            chromosome,
+                            outdir,
+                            samtools,
+                            bam,
+                            bam_name_dict[bam],
+                            readquality,
+                            )
+                for bam, chromosome in product(args.bams, args.chromosomes)
+            }
+
+            for future in as_completed(pool_results):
+                exception = future.exception()
+
+                if exception is not None:
+                    pool.shutdown(wait=False, cancel_futures=True)
+                    raise exception
+
+                pool_results.remove(future)
+                del future
+
 
 def main(args=None):
     log(msg="# Parsing and checking input arguments\n", level="STEP")
     args = parse_count_reads_args(args)
+    count_reads_args = CountReadsArgs(**args)
     logArgs(args, 80)
 
     bams = args["bams"]
@@ -46,18 +132,20 @@ def main(args=None):
             )
 
         else:
-            params = zip(
-                np.repeat(chromosomes, len(bams)),
-                [outdir] * len(bams) * len(chromosomes),
-                [samtools] * len(bams) * len(chromosomes),
-                bams * len(chromosomes),
-                names * len(chromosomes),
-                [readquality] * len(bams) * len(chromosomes),
-            )
-
-            n_workers_samtools = min(processes, len(bams) * len(chromosomes))
-            with Pool(n_workers_samtools) as p:  # divide by 2 because each worker starts 2 processes
-                p.map(count_chromosome_wrapper, params)
+            # params = zip(
+            #     np.repeat(chromosomes, len(bams)),
+            #     [outdir] * len(bams) * len(chromosomes),
+            #     [samtools] * len(bams) * len(chromosomes),
+            #     bams * len(chromosomes),
+            #     names * len(chromosomes),
+            #     [readquality] * len(bams) * len(chromosomes),
+            # )
+            #
+            # n_workers_samtools = min(processes, len(bams) * len(chromosomes))
+            # with Pool(n_workers_samtools) as p:  # divide by 2 because each worker starts 2 processes
+            #     p.map(count_chromosome_wrapper, params)
+            samtools_launcher = SamtoolsPoolLauncher(count_reads_args)
+            samtools_launcher.launch_that_pool()
 
             n_workers_mosdepth = min(processes, len(bams))
 
