@@ -281,10 +281,6 @@ def build_counts_files(count_reads_args: CountReadsArgs):
         raise ValueError(error("Missing some counts files!"))
 
 
-def mosdepth_wrapper(params):
-    run_mosdepth(*params)
-
-
 def run_mosdepth(outdir, sample_name, bam, threads, mosdepth, readquality):
     try:
         last_file = os.path.join(outdir, sample_name + ".per-base.bed.gz.csi")
@@ -354,10 +350,6 @@ def count_chromosome(chromosome, outdir, samtools, bam, sample_name, readquality
     except Exception as e:
         log("Exception in countPos: {}\n".format(e), level="ERROR")
         raise e
-
-
-def count_chromosome_wrapper(param):
-    count_chromosome(*param)
 
 
 def read_snps(baf_file, chromosome, all_names):
@@ -555,10 +547,6 @@ def run_chromosome(
         print(e)
         traceback.print_exc()
         raise e
-
-
-def run_chromosome_wrapper(param):
-    run_chromosome(*param)
 
 
 def expected_counts_files(dcounts, all_chromosomes, all_names):
