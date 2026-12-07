@@ -15,6 +15,52 @@ def load_centromere_table(chromosomes, ref_version, use_chr):
             centromeres,
             header=None,
             names=["CHR", "START", "END", "NAME", "gieStain"],
+            dtype={"CHR": "string", "gieStain": "category"},
+            usecols=["CHR", "START", "END", "gieStain"],
+        )
+
+    centromeres = centromeres.loc[centromeres["gieStain"] == "acen"]
+
+    group_size_transform = centromeres.groupby("CHR", sort=False).transform("size")
+    centromeres = centromeres.loc[group_size_transform == 2]
+
+    chrom_grouped = centromeres.groupby("CHR", sort=False)
+    centromeres = centromeres.loc[chrom_grouped["START"].transform("max") == chrom_grouped["END"].transform("min")]
+
+    centromeres["CHR"] = centromeres["CHR"].str.removeprefix("chr")
+    if use_chr:
+        centromeres["CHR"] = "chr" + centromeres["CHR"]
+
+    chroms_in_table = set(centromeres["CHR"].unique())
+    requested_chroms = set(chromosomes)
+    missing_chroms = requested_chroms - chroms_in_table
+
+    if len(missing_chroms) > 0:
+        mising_chrom_string = "\n\t- " + "\n\t- ".join(missing_chroms)
+        main_err_msg = (
+            "Following chromosome(s) not found in centromeres file. Inspect file provided as -C argument:{}\n"
+        )
+        raise ValueError(sp.error(main_err_msg.format(mising_chrom_string)))
+
+    dict_df = centromeres.groupby("CHR", sort=False).agg(START=("START", "min"), END=("END", "max"))
+
+    if not dict_df.index.is_unique:
+        raise ValueError("Centromere table parsed with duplicates, inspect centromere data file(s)")
+
+    chr2centro = dict_df[["START", "END"]].apply(tuple, axis=1).to_dict()
+
+    return chr2centro
+
+
+def load_centromere_table_old(chromosomes, ref_version, use_chr):
+    # Read in centromere locations table
+    with path(hatchet.data, f"{ref_version}.centromeres.txt") as centromeres:
+        centromeres = pd.read_table(
+            centromeres,
+            header=None,
+            names=["CHR", "START", "END", "NAME", "gieStain"],
+            dtype={"CHR": "string", "gieStain": "category"},
+            usecols=["CHR", "START", "END", "gieStain"],
         )
 
     chr2centro = {}
