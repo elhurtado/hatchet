@@ -50,7 +50,7 @@ class BasePoolLauncher(metaclass=ABCMeta):
         self._n_workers = self._compute_num_workers()
 
     @abstractmethod
-    def launch_that_pool(self):
+    def launch_worker_pool(self):
         pass
 
     @abstractmethod
@@ -99,7 +99,7 @@ class MosdepthPoolLauncher(BasePoolLauncher):
 
         return threads_per_task
 
-    def launch_that_pool(self):
+    def launch_worker_pool(self):
         args = self._args
         threads_per_task = self._compute_threads_per_task()
 
@@ -133,7 +133,7 @@ class SamtoolsPoolLauncher(BasePoolLauncher):
         num_workers = min(args.processes, len(args.bams) * len(args.chromosomes))
         return num_workers
 
-    def launch_that_pool(self):
+    def launch_worker_pool(self):
         args = self._args
         outdir = args.outdir
         samtools = args.samtools
@@ -164,7 +164,7 @@ class ChromosomeArraysPoolLauncher(BasePoolLauncher):
         n_workers = min(len(self._args.chromosomes), self._args.processes)
         return n_workers
 
-    def launch_that_pool(self):
+    def launch_worker_pool(self):
         args = self._args
         chromosomes = args.chromosomes
 
@@ -256,7 +256,7 @@ def build_aggregated_count_arrays(count_reads_args: CountReadsArgs):
         subprocess.run([count_reads_args.tabix, "-f", perpos_file])
 
     chrom_arrays_launcher = ChromosomeArraysPoolLauncher(count_reads_args)
-    chrom_arrays_launcher.launch_that_pool()
+    chrom_arrays_launcher.launch_worker_pool()
 
     np.savetxt(os.path.join(outdir, "samples.txt"), count_reads_args.names, fmt="%s")
 
@@ -272,10 +272,10 @@ def build_aggregated_count_arrays(count_reads_args: CountReadsArgs):
 
 def build_counts_files(count_reads_args: CountReadsArgs):
     samtools_launcher = SamtoolsPoolLauncher(count_reads_args)
-    samtools_launcher.launch_that_pool()
+    samtools_launcher.launch_worker_pool()
 
     mosdepth_launcher = MosdepthPoolLauncher(count_reads_args)
-    mosdepth_launcher.launch_that_pool()
+    mosdepth_launcher.launch_worker_pool()
 
     if len(check_counts_files(count_reads_args.outdir, count_reads_args.chromosomes, count_reads_args.names)) > 0:
         raise ValueError(error("Missing some counts files!"))
