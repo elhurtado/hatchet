@@ -203,6 +203,8 @@ def delete_intermediate_chrom_files(outfiles, deleted_file_descriptor: str = "BB
     )
     # [os.remove(f) for f in outfiles]
     for chrom_out_file in outfiles:
+        if chrom_out_file is None:
+            continue
         sp.log(
             msg=f"\t- {chrom_out_file}\n",
             level="INFO",
@@ -538,18 +540,21 @@ def run_chromosome(
     test_alpha,
     use_updated_phase_filter: bool,
     chrom_phases_outfile,
-) -> tuple[str, str]:
+) -> tuple[str, str|None]:
     """
     Perform adaptive binning and infer BAFs to produce a HATCHet BB file for a single chromosome.
     """
 
     try:
-        if os.path.exists(chrom_counts_outfile):
+        if os.path.exists(chrom_counts_outfile) and (os.path.exists(chrom_phases_outfile) or xy):
             sp.log(
-                msg=f"Output file already exists, skipping chromosome {chromosome}\n",
+                msg=f"Output file(s) already exists, skipping chromosome {chromosome}\n",
                 level="INFO",
             )
-            return chrom_counts_outfile
+            if xy:
+                return chrom_counts_outfile, None
+            else:
+                return chrom_counts_outfile, chrom_phases_outfile
 
         bin_builder, min_snp_reads, snpsv = parse_chrom_input_init_bin_builder(
             all_names,
@@ -590,8 +595,11 @@ def run_chromosome(
         bb = pd.concat([bb_p, bb_q])
         bb.to_csv(chrom_counts_outfile, index=False, sep="\t")
 
-        chrom_phases = pd.concat([phases_p, phases_q], ignore_index=True)
-        chrom_phases.to_csv(chrom_phases_outfile, index=False, sep="\t")
+        if phases_p is None and phases_q is None:
+            chrom_phases_outfile = None
+        else:
+            chrom_phases = pd.concat([phases_p, phases_q], ignore_index=True)
+            chrom_phases.to_csv(chrom_phases_outfile, index=False, sep="\t")
 
         sp.log(msg=f"Done chromosome {chromosome}\n", level="INFO")
 
