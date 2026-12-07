@@ -172,12 +172,12 @@ class MultiSampleEMRunner:
         # t1 = np.sum(log_theta @ self.refs + log_flip_theta @ self.alts, axis=0)
         t1 = log_theta @ self.refs
         t1 += log_flip_theta @ self.alts
-        t1 = t1.sum(axis=0)
+        # t1 = t1.sum(axis=0)
 
         # t2 = np.sum(log_flip_theta @ self.refs + log_theta @ self.alts, axis=0)
         t2 = log_flip_theta @ self.refs
         t2 += log_theta @ self.alts
-        t2 = t2.sum(axis=0)
+        # t2 = t2.sum(axis=0)
 
         phases = softmax(np.vstack([t1, t2]), axis=0)[0, :]
         return phases, theta
