@@ -105,14 +105,15 @@ class MosdepthPoolLauncher(BasePoolLauncher):
 
         with ProcessPoolExecutor(max_workers=self._n_workers, mp_context=get_context("spawn")) as pool:
             pool_results = {
-                pool.submit(run_mosdepth,
-                            args.outdir,
-                            sample_name,
-                            bam,
-                            num_threads,
-                            args.mosdepth,
-                            args.readquality,
-                            )
+                pool.submit(
+                    run_mosdepth,
+                    args.outdir,
+                    sample_name,
+                    bam,
+                    num_threads,
+                    args.mosdepth,
+                    args.readquality,
+                )
                 for bam, sample_name, num_threads in zip(args.bams, args.names, threads_per_task)
             }
 
@@ -141,14 +142,15 @@ class SamtoolsPoolLauncher(BasePoolLauncher):
 
         with ProcessPoolExecutor(max_workers=self._n_workers, mp_context=get_context("spawn")) as pool:
             pool_results = {
-                pool.submit(count_chromosome,
-                            chromosome,
-                            outdir,
-                            samtools,
-                            bam,
-                            bam_name_dict[bam],
-                            readquality,
-                            )
+                pool.submit(
+                    count_chromosome,
+                    chromosome,
+                    outdir,
+                    samtools,
+                    bam,
+                    bam_name_dict[bam],
+                    readquality,
+                )
                 for bam, chromosome in product(args.bams, args.chromosomes)
             }
 
@@ -170,15 +172,16 @@ class ChromosomeArraysPoolLauncher(BasePoolLauncher):
 
         with ProcessPoolExecutor(max_workers=self._n_workers, mp_context=get_context("spawn")) as pool:
             pool_results = {
-                pool.submit(run_chromosome,
-                            args.outdir,
-                            args.names,
-                            chromosome,
-                            chr2centro[chromosome][0],
-                            chr2centro[chromosome][1],
-                            args.baf_file,
-                            args.tabix
-                            )
+                pool.submit(
+                    run_chromosome,
+                    args.outdir,
+                    args.names,
+                    chromosome,
+                    chr2centro[chromosome][0],
+                    chr2centro[chromosome][1],
+                    args.baf_file,
+                    args.tabix,
+                )
                 for chromosome in chromosomes
             }
 
@@ -204,33 +207,9 @@ def main(args=None):
             )
 
         else:
-            samtools_launcher = SamtoolsPoolLauncher(count_reads_args)
-            samtools_launcher.launch_that_pool()
+            build_counts_files(count_reads_args)
 
-            mosdepth_launcher = MosdepthPoolLauncher(count_reads_args)
-            mosdepth_launcher.launch_that_pool()
-
-            if len(check_counts_files(count_reads_args.outdir, count_reads_args.chromosomes, count_reads_args.names)) > 0:
-                raise ValueError(error("Missing some counts files!"))
-
-        # Use Tabix to index per-position coverage bed files for each sample
-        for name in count_reads_args.names:
-            perpos_file = os.path.join(count_reads_args.outdir, name + ".per-base.bed.gz")
-            subprocess.run([count_reads_args.tabix, "-f", perpos_file])
-
-        chrom_arrays_launcher = ChromosomeArraysPoolLauncher(count_reads_args)
-        chrom_arrays_launcher.launch_that_pool()
-
-        np.savetxt(os.path.join(count_reads_args.outdir, "samples.txt"), count_reads_args.names, fmt="%s")
-
-        if len(check_array_files(count_reads_args.outdir, count_reads_args.chromosomes)) > 0:
-            raise ValueError(error("Missing some output arrays!"))
-        else:
-            log(
-                msg="# Array forming completed successfully, removing intermediate count files. \n",
-                level="STEP",
-            )
-            [os.remove(f) for f in expected_counts_files(count_reads_args.outdir, count_reads_args.chromosomes, count_reads_args.names)]
+        build_aggregated_count_arrays(count_reads_args)
 
     totals_file = os.path.join(count_reads_args.outdir, "total.tsv")
     if os.path.exists(totals_file):
@@ -252,7 +231,10 @@ def main(args=None):
         )
 
         try:
-            total = {name: sum(total_counts[name, chromosome] for chromosome in count_reads_args.chromosomes) for name in count_reads_args.names}
+            total = {
+                name: sum(total_counts[name, chromosome] for chromosome in count_reads_args.chromosomes)
+                for name in count_reads_args.names
+            }
         except KeyError:
             raise KeyError(error("Either a chromosome or a sample has not been considered in the total counting!"))
 
@@ -263,6 +245,40 @@ def main(args=None):
         with open(totals_file, "w") as f:
             for name in count_reads_args.names:
                 f.write("{}\t{}\n".format(name, total[name]))
+
+
+def build_aggregated_count_arrays(count_reads_args: CountReadsArgs):
+    outdir = count_reads_args.outdir
+
+    # Use Tabix to index per-position coverage bed files for each sample
+    for name in count_reads_args.names:
+        perpos_file = os.path.join(outdir, name + ".per-base.bed.gz")
+        subprocess.run([count_reads_args.tabix, "-f", perpos_file])
+
+    chrom_arrays_launcher = ChromosomeArraysPoolLauncher(count_reads_args)
+    chrom_arrays_launcher.launch_that_pool()
+
+    np.savetxt(os.path.join(outdir, "samples.txt"), count_reads_args.names, fmt="%s")
+
+    if len(check_array_files(outdir, count_reads_args.chromosomes)) > 0:
+        raise ValueError(error("Missing some output arrays!"))
+    else:
+        log(
+            msg="# Array forming completed successfully, removing intermediate count files. \n",
+            level="STEP",
+        )
+        [os.remove(f) for f in expected_counts_files(outdir, count_reads_args.chromosomes, count_reads_args.names)]
+
+
+def build_counts_files(count_reads_args: CountReadsArgs):
+    samtools_launcher = SamtoolsPoolLauncher(count_reads_args)
+    samtools_launcher.launch_that_pool()
+
+    mosdepth_launcher = MosdepthPoolLauncher(count_reads_args)
+    mosdepth_launcher.launch_that_pool()
+
+    if len(check_counts_files(count_reads_args.outdir, count_reads_args.chromosomes, count_reads_args.names)) > 0:
+        raise ValueError(error("Missing some counts files!"))
 
 
 def mosdepth_wrapper(params):
