@@ -26,7 +26,7 @@ dependencies = [
     "biopython",
     "hmmlearn",
     "matplotlib",
-    "numpy<2",
+    "numpy",
     "pandas",
     "psutil",
     "pyomo",
