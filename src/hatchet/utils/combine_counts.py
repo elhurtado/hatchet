@@ -128,7 +128,15 @@ class PoolLauncher:
                     phase_files.append(chrom_phases_file)
                     pool_results.remove(future)
                     del future
+
+        counts_files = self._filter_out_none_from_list(counts_files)
+        phase_files = self._filter_out_none_from_list(phase_files)
         return counts_files, phase_files
+
+    # noinspection PyMethodMayBeStatic
+    def _filter_out_none_from_list(self, result_list):
+        new_list = list(filter(None, result_list))
+        return new_list
 
     def _get_args_tuple(self, chrom):
         args = self._args
