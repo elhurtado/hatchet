@@ -251,7 +251,7 @@ CHECKS = {
         (
             "solver",
             f'Your selected solver "{config.compute_cn.solver}" seems to be working correctly',
-            "See http://compbio.cs.brown.edu/hatchet/README.html#using-a-solver",
+            "See https://raphael-group.github.io/hatchet/README.html#using-a-solver",
             check_solver,
         )
     ],
